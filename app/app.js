@@ -196,7 +196,7 @@ function calendar() {
 }
 
 // ---------- 食べた魚図鑑・記録 ----------
-const recList = l => `<ul class="recs">${l.map(r => `<li><a href="#/record/${r.id}"><b>${esc(r.fish)}</b><span>${r.date.replace(/-/g, '/')}　${esc([r.origin, r.farm].filter(Boolean).join('・'))}</span><span>${r.price ? yen(r.price) : ''}${r.unit ? `（${yen(r.unit)}/kg）` : ''}${r.wholesale && r.unit ? ` 卸売の${(r.unit / r.wholesale).toFixed(2)}倍` : ''}</span>${r.taste ? `<em>${'★'.repeat(r.taste)}</em>` : r.ate ? '' : '<em class="g">購入のみ</em>'}</a></li>`).join('')}</ul>`;
+const recList = l => `<ul class="recs">${l.map(r => `<li><a href="#/record/${r.id}"><b>${esc(r.fish)}</b><span>${r.date.replace(/-/g, '/')}　${esc([r.origin, r.farm].filter(Boolean).join('・'))}</span><span>${r.price ? yen(r.price) : ''}${r.qty ? `／${esc(r.qty)}` : ''}${r.unit ? `（${yen(r.unit)}/kg）` : ''}${r.wholesale && r.unit ? ` 卸売の${(r.unit / r.wholesale).toFixed(2)}倍` : ''}</span>${r.taste ? `<em>${'★'.repeat(r.taste)}</em>` : r.ate ? '' : '<em class="g">購入のみ</em>'}</a></li>`).join('')}</ul>`;
 function logPage() {
   const ate = G.recs.filter(r => r.ate), set = l => new Set(l.map(r => r.fish)), y = String(G.today.getFullYear()), ym = iso(G.today).slice(0, 7), S1 = set(ate), tgt = G.fish.filter(f => !A.banned(f));
   const best = [...ate].filter(r => r.taste).sort((a, b) => b.taste - a.taste || (b.fat || 0) - (a.fat || 0)).slice(0, 5), val = G.recs.filter(r => r.unit && r.wholesale).sort((a, b) => a.unit / a.wholesale - b.unit / b.wholesale).slice(0, 5), ag = [...set(ate.filter(r => r.again))];
@@ -214,10 +214,10 @@ async function wholesale(name, date, farm) {
   try { const r = (await series(h.it.id)).rows.filter(r => r[0] <= date && r[2] != null).at(-1); return r && (new Date(date) - new Date(r[0])) / 864e5 <= 7 ? { v: r[2], d: r[0] } : null; } catch { return null; }
 }
 async function saveRec(r) {
-  r.id ||= S.uid(); r.unit = r.price && r.weight ? Math.round(r.price * (r.taxEx ? 1.08 : 1) / r.weight * 1000) : (r.unit || ''); const w = await wholesale(r.fish, r.date, r.farm); r.wholesale = w?.v || ''; r.wholesaleDate = w?.d || ''; await S.put('records', r);
+  r.id ||= S.uid(); r.unit = r.price && r.weight ? Math.round(r.price * (r.taxEx ? 1.08 : 1) / r.weight * 1000) : (r.unit || ''); const w = r.form === '白子' || r.frozen === '冷凍' ? null : await wholesale(r.fish, r.date, r.farm); /* 白子や冷凍は生の魚の相場と比べない */ r.wholesale = w?.v || ''; r.wholesaleDate = w?.d || ''; await S.put('records', r);
 }
 const fishList = () => `<datalist id="fl">${G.fish.map(f => `<option value="${esc(f.name)}">`).join('')}</datalist>`;
-const FORMS = ['丸魚', '片身', '柵', '切り身', '刺身', '腹', '背', '半身', '貝柱', 'カマ', '頭', 'むき身', '殻付き', '活け'];
+const FORMS = ['丸魚', '片身', '柵', '切り身', '刺身', '腹', '背', '半身', '貝柱', 'カマ', '頭', 'むき身', '殻付き', '活け', '白子'];
 async function recForm(id, preset) {
   const r = id === 'new' ? { date: iso(G.today), shop: G.set.shop, fish: preset || '', ate: true, photos: [] } : await S.get('records', id); if (!r) return main.innerHTML = '<p class="nodata">記録が見つかりません</p>';
   const inp = (k, l, t = 'text', a = '') => `<label>${l}<input name="${k}" type="${t}" value="${esc(r[k])}" ${a}></label>`, sl = (k, l, o) => `<label>${l}<select name="${k}"><option value=""></option>${o.map(v => `<option ${String(r[k]) === String(v) ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`, st = (k, l) => sl(k, l, [5, 4, 3, 2, 1]);
@@ -240,7 +240,7 @@ async function recForm(id, preset) {
 
 // ---------- 売渡伝票の取り込み ----------
 // 伝票は手書きのため端末内の文字認識では正しく読めない（実物で確認済み）。写真を見ながら伝票と同じ並びで入力し、合計で照合する。
-const ASK = '添付した売渡伝票（手書き）を読み取り、1品を1行で次の形だけを、コピーしやすいよう1つのコードブロックに出力してください。説明や表の罫線は不要です。\n年-月-日 産地 品名 数量 単価 金額\n例：2026-12-12 和歌山 タイ 1.12 1000 1120\n例：2026-12-12 兵庫 マナガツオ 1匹 - 1000\n・数量は、kgなら数字だけ、匹・枚・gなら「2匹」「500g」のように単位を付ける。空欄なら「-」\n・数量の欄に「腹」などの部位があれば、品名のすぐ後ろに付ける\n・単価が空欄なら「-」。年が空欄なら、今日より前で一番近い年\n・「〃」は上の行と同じ産地に置き換える\n・単価がある行は数量×単価＝金額になるか検算し、合わない行や読めない字のある行だけ、行末に「?」を付ける';
+const ASK = '添付した売渡伝票（手書き）を読み取り、1品を1行で次の形だけを、コピーしやすいよう1つのコードブロックに出力してください。説明や表の罫線は不要です。\n年-月-日 産地 品名 数量 単価 金額\n例：2026-12-12 和歌山 タイ 1.12 1000 1120\n例：2026-12-12 兵庫 マナガツオ 1匹 - 1000\n・数量は、kgなら数字だけ、匹・枚・gなら「2匹」「500g」のように単位を付ける。空欄なら「-」\n・「P/C」は「1パック」、「コ」は「30個」のように書く\n・産地が2つ書かれていれば細かい方だけにする（例：東京 父島 → 父島）\n・伝票が複数枚あれば、日付の古い順に全部を1つにまとめる\n・数量の欄に「腹」「片身」などの部位があれば、品名のすぐ後ろに付ける\n・単価が空欄なら「-」。年が空欄なら、今日より前で一番近い年\n・「〃」は上の行と同じ産地に置き換える\n・単価がある行は数量×単価＝金額になるか検算し、合わない行や読めない字のある行だけ、行末に「?」を付ける';
 function scan() {
   const photos = [], blank = o => ({ origin: o || '', name: '', kg: '', unit: '', price: '', farm: '' }); let rows = Array.from({ length: 6 }, () => blank()), date = iso(jst());
   main.innerHTML = `<h1 class="pg">売渡伝票を登録</h1><section><div class="step"><b>1</b><div><label class="btn wide">伝票を撮影・選択<input type="file" id="sf" accept="image/*" multiple hidden></label><div id="sp"></div><button class="lk" id="sx" hidden>写真を消す</button></div></div>
@@ -252,12 +252,16 @@ function scan() {
   const calc = r => { const v = parseFloat(r.kg) * +r.unit; return v ? Math.round(v) : 0; }, bad = r => used(r) && calc(r) && +r.price && Math.abs(calc(r) - +r.price) > Math.max(2, calc(r) * .003);
   const two = n => (G.ev[n]?.all || []).filter(x => !x.approx && x.it.kind === 4 && x.it.type).length > 1;
   const hint = r => { if (!r.name.trim()) return ''; const x = res(r); return x.fish ? `→ ${esc(x.fish)}${x.part ? `（${esc(x.part)}）` : ''}${two(x.fish) ? `　<select data-k="farm" aria-label="天然・養殖">${[['', '天然か養殖か不明（相場と比べない）'], ['天然', '天然'], ['養殖', '養殖']].map(o => `<option value="${o[0]}" ${o[0] === r.farm ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>` : ''}` : '図鑑に該当なし。名前を確認'; };
+  // 日付の違う伝票をまとめて貼り付けたときは、行ごとに日付を持つ
+  const days = () => [...new Set(rows.filter(used).map(r => r.date || ''))], multi = () => days().length > 1;
   const status = () => {
     $$('#sr .sl').forEach((e, i) => { const r = rows[i]; $('.hn', e).innerHTML = bad(r) ? `<b class="ng">数量×単価は${calc(r).toLocaleString()}円。伝票を確認</b>` : (r.doubt ? '<b class="ng">読み取りに自信がない行です。伝票を確認</b> ' : '') + hint(r); e.classList.toggle('chk', !!(bad(r) || r.doubt || (r.name.trim() && !res(r).fish))); });
+    if (multi()) { const sm = l => l.reduce((a, r) => a + (+r.price || 0), 0); $('#sum').innerHTML = `<table class="pt"><tr><th>日付</th><td>商品代計</td></tr>${days().map(d => `<tr><th>${md(d)}（${rows.filter(r => used(r) && r.date === d).length}品）</th><td>${yen(sm(rows.filter(r => r.date === d)))}</td></tr>`).join('')}<tr><th>すべて</th><td><b>${yen(sm(rows))}</b></td></tr></table><p class="src">日付ごとに、伝票の商品代計（税を足す前の合計）と一致するか確認してください。</p>`; return; }
     const s = rows.reduce((a, r) => a + (+r.price || 0), 0), t = $('#tx').checked, tax = Math.floor(s * .08); $('#sum').innerHTML = s ? `<table class="pt"><tr><th>商品代計</th><td>${yen(s)}</td></tr>${t ? `<tr><th>消費税 8%</th><td>${yen(tax)}</td></tr><tr><th>合計</th><td><b>${yen(s + tax)}</b></td></tr>` : ''}</table><p class="src">伝票の合計と一致するか確認してください（同じ日の伝票が2枚なら続けて入力）。</p>` : '';
   };
-  const show = () => { $('#sr').innerHTML = `<div class="sh"><span>産地</span><span>品名</span><span>数量(kg)</span><span>単価</span><span>金額</span></div>${rows.map((r, i) => `<div class="sl" data-r="${i}"><input data-k="origin" aria-label="産地" value="${esc(r.origin)}"><input data-k="name" aria-label="品名" value="${esc(r.name)}"><input data-k="kg" aria-label="数量（kg。匹などは単位つき）" inputmode="${isNaN(+r.kg) ? 'text' : 'decimal'}" value="${esc(r.kg)}"><input data-k="unit" aria-label="単価" inputmode="numeric" value="${esc(r.unit)}"><input data-k="price" aria-label="金額" inputmode="numeric" value="${esc(r.price)}"><p class="hn"></p></div>`).join('')}`; status(); };
+  const show = () => { $('#sr').innerHTML = `<div class="sh"><span>産地</span><span>品名</span><span>数量(kg)</span><span>単価</span><span>金額</span></div>${rows.map((r, i) => `${multi() && r.date && r.date !== rows[i - 1]?.date ? `<label class="dg">伝票の日付<input type="date" data-g="${r.date}" value="${r.date}"></label>` : ''}<div class="sl" data-r="${i}"><input data-k="origin" aria-label="産地" value="${esc(r.origin)}"><input data-k="name" aria-label="品名" value="${esc(r.name)}"><input data-k="kg" aria-label="数量（kg。匹などは単位つき）" inputmode="${isNaN(+r.kg) ? 'text' : 'decimal'}" value="${esc(r.kg)}"><input data-k="unit" aria-label="単価" inputmode="numeric" value="${esc(r.unit)}"><input data-k="price" aria-label="金額" inputmode="numeric" value="${esc(r.price)}"><p class="hn"></p></div>`).join('')}`; $('#sd').parentNode.hidden = multi(); status(); };
   show();
+  $('#sr').onchange = ev => { const g = ev.target.dataset.g, v = ev.target.value; if (!g || !v) return; rows.forEach(r => { if (r.date === g) r.date = v; }); if (!multi()) $('#sd').value = v; show(); };
   // 撮影した写真は登録するまで端末に仮置きする（Claudeアプリへ移った間に画面が閉じても残すため）
   const addPhoto = u => { photos.push(u); if (!$('#sp')) return; $('#sp').insertAdjacentHTML('beforeend', `<img class="slip" src="${u}" alt="伝票${photos.length}">`); $('#sc').disabled = false; $('#sx').hidden = false; };
   S.kv('slip', []).then(l => l.forEach(addPhoto));
@@ -271,30 +275,31 @@ function scan() {
   const fill = txt => {
     if (txt.includes('添付した売渡伝票')) return toast('まだ指示文のままです。Claudeの返事をコピーしてください');
     const l = A.parseText(txt, G.fish, iso(jst()), G.learned); if (!l.length) return toast('品目を見つけられませんでした。Claudeの返事をコピーしてください');
-    const key = r => [r.origin, r.name, r.kg, r.unit, r.price].join('|'), old = rows.filter(used), have = new Set(old.map(key));
-    const add = l.map(r => ({ origin: r.origin, name: r.name || r.fish, kg: r.weight ? r.weight / 1000 : r.qty, unit: r.unit, price: r.price, farm: r.farm, doubt: /[?？]\s*$/.test(r.src) })).filter(r => !have.has(key(r)));
-    date = l[0].date; $('#sd').value = date; rows = [...old, ...add]; show(); toast(add.length ? `${add.length}行を入力しました。伝票と見比べてください` : 'すでに入力済みです'); if (add.length) $('#sr').scrollIntoView({ block: 'center' });
+    const old = rows.filter(used); if (!multi()) old.forEach(r => { r.date = $('#sd').value; });
+    const key = r => [r.date, r.origin, r.name, r.kg, r.unit, r.price].join('|'), have = new Set(old.map(key));
+    const add = l.map(r => ({ date: r.date, origin: r.origin, name: r.name || r.fish, kg: r.weight ? r.weight / 1000 : r.qty, unit: r.unit, price: r.price, farm: r.farm, doubt: /[?？]\s*$/.test(r.src) })).filter(r => !have.has(key(r)));
+    rows = [...old, ...add].sort((a, b) => a.date.localeCompare(b.date)); if (!multi()) $('#sd').value = l[0].date; show(); toast(add.length ? `${add.length}行を入力しました。伝票と見比べてください` : 'すでに入力済みです'); if (add.length) $('#sr').scrollIntoView({ block: 'center' });
   };
   $('#sv').onclick = async () => { let x = ''; try { x = await navigator.clipboard.readText(); } catch { $('#st').closest('details').open = true; $('#st').focus(); return toast('下の欄を長押しして貼り付けてください'); } fill(x); };
   $('#sf').onchange = async ev => { for (const f of ev.target.files) try { const u = await S.shrink(f, 1600); addPhoto(u); } catch (x) { toast(x.message); } ev.target.value = ''; await S.setKv('slip', photos); };
   $('#sq').onclick = async () => { try { await navigator.clipboard.writeText(ASK); toast('指示文をコピーしました'); } catch { $('#st').value = ASK; toast('コピーできないため欄に表示しました'); } };
   $('#sg').onclick = () => fill($('#st').value);
-  $('#sn1').onclick = () => { rows.push(blank(rows.at(-1)?.origin)); show(); }; $('#tx').onchange = status;
+  $('#sn1').onclick = () => { rows.push({ ...blank(rows.at(-1)?.origin), date: rows.at(-1)?.date }); show(); }; $('#tx').onchange = status;
   $('#sr').oninput = ev => {
     const k = ev.target.dataset.k; if (!k) return; const e = ev.target.closest('.sl'), r = rows[+e.dataset.r]; r.doubt = false; r[k] = ev.target.value.normalize('NFKC').replace(['origin', 'name', 'farm'].includes(k) ? /$^/ : k === 'kg' ? /[^\d.尾匹枚個本杯パック]/g : /[^\d.]/g, '');
     if (k === 'origin' && /^[〃″"'々]+$/.test(r.origin)) { r.origin = rows[+e.dataset.r - 1]?.origin || ''; ev.target.value = r.origin; }
     if ((k === 'kg' || k === 'unit') && calc(r)) { r.price = calc(r); $('[data-k=price]', e).value = r.price; } status();
   };
   $('#ss').onclick = async ev => {
-    const l = rows.filter(used), d = $('#sd').value; if (!l.length) return toast('品目を入力してください'); if (!d) return toast('日付を入れてください'); if (l.some(r => !r.name.trim())) return toast('品名のない行があります');
+    const l = rows.filter(used), many = multi(), d0 = $('#sd').value; if (!l.length) return toast('品目を入力してください'); if (many ? l.some(r => !r.date) : !d0) return toast('日付を入れてください'); if (l.some(r => !r.name.trim())) return toast('品名のない行があります');
     if (l.some(bad) && !confirm('数量×単価と金額が合わない行があります。このまま登録しますか？')) return; const un = l.filter(r => !res(r).fish); if (un.length && !confirm(`図鑑にない品名があります：${un.map(r => r.name).join('、')}。このまま登録しますか？`)) return;
     ev.target.disabled = true; const ids = []; let n = 0, dup = 0; const ate = $('#sa').checked, shop = $('#sh').value.trim(), taxEx = $('#tx').checked;
     for (const r of l) {
-      const x = res(r), fish = x.fish || r.name.trim(), price = +r.price || '', count = isNaN(+r.kg), weight = r.kg && !count ? Math.round(+r.kg * 1000) : '', qty = count ? r.kg : '';
+      const d = many ? r.date : d0, x = res(r), fish = x.fish || r.name.trim(), price = +r.price || '', count = isNaN(+r.kg), weight = r.kg && !count ? Math.round(+r.kg * 1000) : '', qty = count ? r.kg : '';
       if (G.recs.some(q => q.fish === fish && q.date === d && (q.price || '') === price && (q.weight || '') === weight && (q.qty || '') === qty)) { dup++; continue; }
       if (!ids.length) for (const u of photos) { const k = S.uid(); await S.put('photos', u, k); ids.push(k); }
-      const og = G.fish.flatMap(f => f.origins).find(o => r.origin && o.startsWith(r.origin)) || r.origin;
-      await saveRec({ fish, date: d, shop, origin: og, farm: r.farm, weight, qty, price, taxEx, form: x.part || '', ate, photos: [...ids], src: r.name }); n++;
+      const og = G.fish.flatMap(f => f.origins).find(o => r.origin && o.startsWith(r.origin)) || A.portOf(r.origin) || r.origin;
+      await saveRec({ frozen: /冷凍/.test(r.name) ? '冷凍' : '', fish, date: d, shop, origin: og, farm: r.farm, weight, qty, price, taxEx, form: x.part || '', ate, photos: [...ids], src: r.name }); n++;
     }
     await S.setKv('slip', []); await loadUser(); compute(); toast(`${n}件を登録しました${dup ? `（登録済みの${dup}件は除外）` : ''}`); location.hash = '#/log';
   };

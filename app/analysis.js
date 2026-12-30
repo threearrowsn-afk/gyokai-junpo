@@ -207,6 +207,9 @@ export const matches = (f, q) => { const n = norm(q); return !n || [f.name, f.sc
 export const hitRank = (f, q) => { const n = norm(q); return norm(f.name) === n ? 0 : f.alias.some(x => norm(x) === n) ? 1 : 2; };
 export function findFish(list, name) { const n = norm(name); return list.find(f => norm(f.name) === n) || list.find(f => f.alias.some(a => norm(a) === n)); }
 const PREF = '北海道 青森 岩手 宮城 秋田 山形 福島 茨城 栃木 群馬 埼玉 千葉 東京 神奈川 新潟 富山 石川 福井 山梨 長野 岐阜 静岡 愛知 三重 滋賀 京都 大阪 兵庫 奈良 和歌山 鳥取 島根 岡山 広島 山口 徳島 香川 愛媛 高知 福岡 佐賀 長崎 熊本 大分 宮崎 鹿児島 沖縄 ノルウェー ロシア 韓国 中国 台湾 カナダ アメリカ チリ'.split(' ');
+// 伝票の産地には港や島の名前も書かれる。登録時は「兵庫県（明石）」の形にそろえる
+const PORT = { 明石: '兵庫県', 淡路: '兵庫県', 香住: '兵庫県', 氷見: '富山県', 父島: '東京都', 小笠原: '東京都', 八丈島: '東京都', 泉州: '大阪府', 岸和田: '大阪府', 舞鶴: '京都府', 境港: '鳥取県', 下関: '山口県', 萩: '山口県', 対馬: '長崎県', 五島: '長崎県', 壱岐: '長崎県', 勝浦: '和歌山県', 串本: '和歌山県', 焼津: '静岡県', 下田: '静岡県', 函館: '北海道', 根室: '北海道', 大間: '青森県', 気仙沼: '宮城県' };
+export const portOf = o => PORT[o] ? `${PORT[o]}（${o}）` : '';
 // 明細書の写真（文字認識後）や LINE の文字から登録候補を作る。必ず利用者の確認を経て登録する。
 // learned: 過去に利用者が直した「読み取った品名 → 魚介類名」の対応
 export const itemLabel = line => norm(line.normalize('NFKC').replace(/[\d.,¥\\円@×x*%|/:\-]+/gi, ' ').replace(/(kg|キロ|グラム|尾|匹|枚|個|本|パック)/gi, ' '));
@@ -217,7 +220,7 @@ let NC = [null, null];
 const nameIndex = list => { if (NC[0] !== list) NC = [list, list.flatMap(f => [f.name, ...f.alias].map((a, i) => [fold(a), f.name, i ? 1 : 0])).filter(x => x[0].length >= 2).sort((a, b) => b[0].length - a[0].length || a[2] - b[2])]; return NC[1]; };
 export function resolveName(s, list, learned = {}) {
   const n = norm(s); if (!n) return { fish: '', part: '' }; if (learned[n]) return { fish: learned[n], part: '' };
-  const m = fold(s), h = nameIndex(list).find(x => m.includes(x[0])), rest = h ? m.replace(h[0], '') : n, p = rest.match(/(腹|背|半身|片身|柵|カマ|頭|柱|切身)/);
+  const m = fold(s), h = nameIndex(list).find(x => m.includes(x[0])), rest = h ? m.replace(h[0], '') : n, p = rest.match(/(腹|背|半身|片身|柵|カマ|頭|柱|切身|白子)/);
   return { fish: h ? h[1] : '', part: p ? ({ 柱: '貝柱', 切身: '切り身' })[p[1]] || p[1] : '' };
 }
 export function parseText(txt, list, today, learned = {}) {
@@ -245,9 +248,9 @@ export function parseText(txt, list, today, learned = {}) {
     }
     if (!sure && price === '' && nums.length) { const big = Math.max(...nums); if (big >= 100) price = big; }
     if (!hit && !(sure || pm || slip)) continue;
-    const o = /[〃″々]|^\s*["']+\s/.test(line.replace(/^[\d\-\/.\s]+(?=\S)/, '')) ? po : PREF.find(x => line.replace(/\s/g, '').includes(x)) || ''; po = o;
+    const o = /[〃″々]|^\s*["']+\s/.test(line.replace(/^[\d\-\/.\s]+(?=\S)/, '')) ? po : PREF.find(x => line.replace(/\s/g, '').includes(x)) || Object.keys(PORT).find(x => body.trim().startsWith(x)) || ''; po = o;
     const nm = body.replace(o, ' ').replace(/[〃″々"'?？|]/g, ' ').trim().split(/\s*\d/)[0].replace(/[\s\-]/g, '');
-    out.push({ name: nm, fish: hit ? hit[1] : '', date, price, weight, qty, unit, origin: o || '', farm: /養殖/.test(n) ? '養殖' : /天然/.test(n) ? '天然' : '', src: line.trim(), label: lb, sure });
+    out.push({ name: nm, fish: hit ? hit[1] : '', date, price, weight, qty, unit, origin: o || '', farm: /養殖/.test(n) ? '養殖' : /天然|(^|\s)天(タイ|ダイ|鯛|ブリ|ヒラメ|カンパチ|トラ|フグ|シマアジ|ウナギ)/.test(body.normalize('NFKC')) ? '天然' : '', src: line.trim(), label: lb, sure });
   }
   return out;
 }
