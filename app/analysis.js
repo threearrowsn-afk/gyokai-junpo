@@ -211,11 +211,13 @@ const PREF = '北海道 青森 岩手 宮城 秋田 山形 福島 茨城 栃木 
 // learned: 過去に利用者が直した「読み取った品名 → 魚介類名」の対応
 export const itemLabel = line => norm(line.normalize('NFKC').replace(/[\d.,¥\\円@×x*%|/:\-]+/gi, ' ').replace(/(kg|キロ|グラム|尾|匹|枚|個|本|パック)/gi, ' '));
 // 伝票の品名 → 魚介類名と部位（例：カンパチ腹 → カンパチ・腹、ホタテ柱 → ホタテガイ・貝柱）
+// 伝票では「ヤナギタコ」「ズワイカニ」のように濁点が付かないことがあるため、照合時だけ濁点の有無をそろえる
+const fold = s => norm(s).replace(/ダコ/g, 'タコ').replace(/ガニ/g, 'カニ').replace(/ガレイ/g, 'カレイ').replace(/ダイ/g, 'タイ').replace(/ガイ/g, 'カイ').replace(/ザメ/g, 'サメ').replace(/ガツオ/g, 'カツオ');
 let NC = [null, null];
-const nameIndex = list => { if (NC[0] !== list) NC = [list, list.flatMap(f => [f.name, ...f.alias].map(a => [norm(a), f.name])).filter(x => x[0].length >= 2).sort((a, b) => b[0].length - a[0].length)]; return NC[1]; };
+const nameIndex = list => { if (NC[0] !== list) NC = [list, list.flatMap(f => [f.name, ...f.alias].map((a, i) => [fold(a), f.name, i ? 1 : 0])).filter(x => x[0].length >= 2).sort((a, b) => b[0].length - a[0].length || a[2] - b[2])]; return NC[1]; };
 export function resolveName(s, list, learned = {}) {
   const n = norm(s); if (!n) return { fish: '', part: '' }; if (learned[n]) return { fish: learned[n], part: '' };
-  const h = nameIndex(list).find(x => n.includes(x[0])), rest = h ? n.replace(h[0], '') : n, p = rest.match(/(腹|背|半身|片身|柵|カマ|頭|柱|切身)/);
+  const m = fold(s), h = nameIndex(list).find(x => m.includes(x[0])), rest = h ? m.replace(h[0], '') : n, p = rest.match(/(腹|背|半身|片身|柵|カマ|頭|柱|切身)/);
   return { fish: h ? h[1] : '', part: p ? ({ 柱: '貝柱', 切身: '切り身' })[p[1]] || p[1] : '' };
 }
 export function parseText(txt, list, today, learned = {}) {
@@ -227,24 +229,25 @@ export function parseText(txt, list, today, learned = {}) {
     if ((m = line.match(/(20\d{2})\s*[\/年.\-]\s*(\d{1,2})\s*[\/月.\-]\s*(\d{1,2})/))) { date = `${m[1]}-${p2(m[2])}-${p2(m[3])}`; isDate = true; }
     else if ((m = line.match(/(?:令和|R)\s*(\d{1,2})\s*[年.\/]\s*(\d{1,2})\s*[月.\/]\s*(\d{1,2})/i))) { date = `${2018 + +m[1]}-${p2(m[2])}-${p2(m[3])}`; isDate = true; }
     else if ((m = line.match(/(?:^|\D)(\d{1,2})\s*[\/月]\s*(\d{1,2})\s*日?/)) && +m[1] >= 1 && +m[1] <= 12 && +m[2] >= 1 && +m[2] <= 31) { date = `${today.slice(0, 4)}-${p2(m[1])}-${p2(m[2])}`; if (date > today) date = `${+today.slice(0, 4) - 1}${date.slice(4)}`; isDate = true; }
-    const n = norm(line), lb = itemLabel(line), hit = (learned[lb] && [lb, learned[lb]]) || names.find(x => n.includes(x[0]));
-    if (!hit && (isDate || /計|税|釣|預|電話|TEL|〒|登録番号|御中|様/i.test(line))) continue;
-    const body = isDate ? line.replace(m[0], ' ') : line;
+    const n = norm(line), lb = itemLabel(line), hit = (learned[lb] && [lb, learned[lb]]) || names.find(x => fold(line).includes(x[0]));
+    const body = isDate ? line.replace(m[0], ' ') : line, slip = isDate && /[ァ-ヶ一-龠ぁ-ん]{2,}.*\d{3,}/.test(body); // 日付から始まる品目の行。図鑑にない名前でも捨てない
+    if (!hit && ((isDate && !slip) || /計|税|釣|預|電話|TEL|〒|登録番号|御中|様/i.test(line))) continue;
     const wm = body.match(/([\d.]+)\s*(kg|キロ|g(?![a-z])|グラム)/i), pm = body.match(/¥\s*([\d,]{2,})|([\d,]{2,})\s*円/);
     let weight = wm ? (/^(k|キ)/i.test(wm[2]) ? +wm[1] * 1000 : +wm[1]) : '', price = pm ? +(pm[1] || pm[2]).replace(/,/g, '') : '', unit = '', sure = false;
-    const nums = (body.match(/\d[\d,]*(?:\.\d+)?/g) || []).map(x => +x.replace(/,/g, '')).filter(x => x > 0);
+    const cnt = body.match(/(\d+(?:\.\d+)?)\s*(尾|匹|枚|個|本|杯|パック)/), qty = cnt ? cnt[1] + cnt[2] : '', bare = !wm && !cnt && body.match(/(\d+(?:\.\d+)?)\s+-\s+\d/); if (bare && +bare[1] < 100) weight = Math.round(+bare[1] * 1000); // 単価が空欄の行
+    const nums = ((wm ? body.replace(wm[0], ` ${weight / 1000} `) : body).match(/\d[\d,]*(?:\.\d+)?/g) || []).map(x => +x.replace(/,/g, '')).filter(x => x > 0);
     // 「重量 × 単価 ＝ 金額」が成り立つ3つの数字を探す（端数処理と消費税8%を許容）
     search: for (let i = 0; i < nums.length; i++) for (let j = 0; j < nums.length; j++) for (let k = 0; k < nums.length; k++) {
       if (i === j || j === k || i === k || nums[j] < 100 || nums[i] >= 100 || (nums[i] === 1 && nums.length > 3) || nums[k] < 100) continue;
       const v = nums[i] * nums[j]; if (Math.abs(v - nums[k]) <= Math.max(2, v * .004) || Math.abs(v * 1.08 - nums[k]) <= 2) {
-        price = nums[k]; unit = nums[j]; if (!/尾|匹|枚|個|本|パック/.test(body) || wm) weight = Math.round(nums[i] * 1000); sure = true; break search;
+        price = nums[k]; unit = nums[j]; if (!cnt || wm) weight = Math.round(nums[i] * 1000); sure = true; break search;
       }
     }
     if (!sure && price === '' && nums.length) { const big = Math.max(...nums); if (big >= 100) price = big; }
-    if (!hit && !(sure || pm)) continue;
+    if (!hit && !(sure || pm || slip)) continue;
     const o = /[〃″々]|^\s*["']+\s/.test(line.replace(/^[\d\-\/.\s]+(?=\S)/, '')) ? po : PREF.find(x => line.replace(/\s/g, '').includes(x)) || ''; po = o;
-    const nm = body.replace(o, ' ').replace(/[〃″々"'?？|]/g, ' ').trim().split(/\s*\d/)[0].replace(/\s/g, '');
-    out.push({ name: nm, fish: hit ? hit[1] : '', date, price, weight, unit, origin: o || '', farm: /養殖/.test(n) ? '養殖' : /天然/.test(n) ? '天然' : '', src: line.trim(), label: lb, sure });
+    const nm = body.replace(o, ' ').replace(/[〃″々"'?？|]/g, ' ').trim().split(/\s*\d/)[0].replace(/[\s\-]/g, '');
+    out.push({ name: nm, fish: hit ? hit[1] : '', date, price, weight, qty, unit, origin: o || '', farm: /養殖/.test(n) ? '養殖' : /天然/.test(n) ? '天然' : '', src: line.trim(), label: lb, sure });
   }
   return out;
 }
