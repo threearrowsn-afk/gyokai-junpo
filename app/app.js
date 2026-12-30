@@ -203,6 +203,7 @@ function logPage() {
   const ate = G.recs.filter(r => r.ate), set = l => new Set(l.map(r => r.fish)), y = String(G.today.getFullYear()), ym = iso(G.today).slice(0, 7), S1 = set(ate), tgt = G.fish.filter(f => !A.banned(f));
   const best = [...ate].filter(r => r.taste).sort((a, b) => b.taste - a.taste || (b.fat || 0) - (a.fat || 0)).slice(0, 5), val = G.recs.filter(r => r.unit && r.wholesale).sort((a, b) => a.unit / a.wholesale - b.unit / b.wholesale).slice(0, 5), ag = [...set(ate.filter(r => r.again))];
   main.innerHTML = `<h1 class="pg">食べた魚図鑑</h1><div class="stats"><div><b>${S1.size}</b>累計の種類</div><div><b>${set(ate.filter(r => r.date.startsWith(y))).size}</b>今年</div><div><b>${set(ate.filter(r => r.date.startsWith(ym))).size}</b>今月</div></div>
+  ${(n => n ? `<section><h2>重なっている記録があります</h2><p>${n}件が二重に入っています。整理すると、記録は${G.recs.length - n}件になります。</p><button class="btn wide" id="dd">重なりを整理する</button></section>` : '')(extras().length)}
   <div class="acts col"><a class="btn" href="#/scan">売渡伝票から登録</a><a class="btn sub" href="#/record/new">1件ずつ登録</a><button class="btn sub" id="csvin">CSVで一括登録</button></div>
   <section><h2>分類別の達成率</h2><div class="parts">${Object.entries(A.CATS).map(([k, v]) => { const t = tgt.filter(f => f.cat === k), n = t.filter(f => S1.has(f.name)).length; return `<div><span>${v}</span><i><u style="width:${n / t.length * 100}%"></u></i><b>${n}/${t.length}</b></div>`; }).join('')}</div></section>
   ${best.length ? `<section><h2>最もおいしかった</h2>${recList(best)}</section>` : ''}${val.length ? `<section><h2>最もお買い得だった</h2><p class="src">購入単価÷同時期の卸売価格が低い順</p>${recList(val)}</section>` : ''}${ag.length ? `<section><h2>もう一度食べたい</h2>${chips(ag.map(n => G.ev[n]).filter(Boolean))}</section>` : ''}
@@ -333,15 +334,31 @@ async function settings() {
 }
 const file = (name, data, type) => { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
 const pick = acc => new Promise(ok => { const i = Object.assign(document.createElement('input'), { type: 'file', accept: acc }); i.onchange = () => ok(i.files[0]); i.click(); });
+// 同じ内容で二重に入った記録と、金額を読み違えた記録のうち、正しい記録が別に残るものだけを返す
+const isBroken = r => /^,.*,/.test(r.src || '');
+function extras() {
+  const good = G.recs.filter(r => !isBroken(r)), rich = r => ['taste', 'fat', 'texture', 'aroma', 'again', 'cook', 'memo', 'farm', 'origin'].filter(k => r[k]).length + (r.photos?.length || 0) * 10, by = {};
+  for (const r of good) (by[[r.fish, r.date, r.price || '', r.weight || '', r.qty || '', r.shop || ''].join('|')] ||= []).push(r);
+  const dup = Object.values(by).flatMap(l => [...l].sort((a, b) => rich(b) - rich(a)).slice(1)), has = new Set(good.map(r => r.date + r.fish));
+  return [...dup, ...G.recs.filter(r => { if (!isBroken(r)) return false; const o = { fish: r.src.split(',')[1], src: r.src, memo: '', form: '' }; tidy(o); return has.has(r.date + o.fish); })];
+}
+async function clean() {
+  const x = extras(); if (!x.length || !confirm(`重なっている${x.length}件を消し、${G.recs.length - x.length}件にします。同じ内容の記録は1件ずつ残ります。よろしいですか？`)) return;
+  for (const r of x) await S.del('records', r.id); await loadUser(); compute(); route(); toast(`${x.length}件を整理しました。残りは${G.recs.length}件です`);
+}
+let importing = false;
 async function importCsv(f, to) {
+  if (importing) return toast('登録しています。少しお待ちください');
+  importing = true;
   try {
+    await loadUser();
     const { ok, bad } = S.fromCsv(await f.text()); if (!ok.length) return toast('登録できる行がありません');
     for (const o of ok) { const x = A.findFish(G.fish, o.fish); if (x) o.fish = x.name; tidy(o); }
-    const broken = G.recs.filter(r => /^,.*,/.test(r.src || '')); // 一覧を伝票として読み違えて登録した記録。入れ替える
+    const broken = G.recs.filter(isBroken); // 一覧を伝票として読み違えて登録した記録。入れ替える
     const ky = r => [r.fish, r.date, r.price || '', r.weight || ''].join('|'), have = new Set(G.recs.filter(r => !broken.includes(r)).map(ky)), nw = ok.filter(o => !have.has(ky(o)) && have.add(ky(o)));
     if (!nw.length && !broken.length) return toast('すべて登録済みです'); if (!confirm(`${nw.length}件（金額の合計 ${yen(nw.reduce((a, o) => a + (+o.price || 0), 0))}）を登録します。${broken.length ? `前に間違った金額で入った${broken.length}件は消して入れ替えます。` : ''}${ok.length - nw.length ? `重複${ok.length - nw.length}件は除外。` : ''}${bad.length ? `読み取れない行：${bad.slice(0, 8).join('、')}行目。` : ''}よろしいですか？`)) return;
-    for (const r of broken) await S.del('records', r.id); for (const o of nw) await saveRec({ photos: [], ...o }); await loadUser(); compute(); if (to) location.hash = to; else route(); toast(`${nw.length}件を登録しました`);
-  } catch (x) { toast(x.message); }
+    toast('登録しています。少しお待ちください'); for (const r of broken) await S.del('records', r.id); for (const o of nw) await saveRec({ photos: [], ...o }); await loadUser(); compute(); if (to) location.hash = to; else route(); toast(`${nw.length}件を登録しました`);
+  } catch (x) { toast(x.message); } finally { importing = false; }
 }
 const reportOf = () => { const p = e => ({ n: e.f.name, v: e.it?.last.v ?? null, dev: e.cmp ? Math.round(e.cmp.dev) : null, s: e.score }), R = G.R; return { latest: G.mk.latest, A: R.A.map(p), B: R.B.map(x => ({ n: x.e.f.name + x.it.type, v: x.it.last.v, dev: Math.round(x.c.dev) })), C: R.C.map(p), D: R.D.map(x => ({ n: x.e.f.name, w: x.w.join('、') })), F: R.F.map(e => ({ n: e.f.name, left: e.se.left })), verdict: verdict() }; };
 async function saveReport(slot) { const d = jst(), id = iso(d) + '-' + slot, r = { id, title: `${d.getMonth() + 1}月${d.getDate()}日（${WD[d.getDay()]}）${slot === 'm' ? '手動保存' : G.set.times[slot] + '版'}`, sub: `取引日 ${md(G.mk.latest)}・${verdict().w}`, ...reportOf() }; await S.put('reports', r); return r; }
@@ -393,6 +410,7 @@ document.addEventListener('click', async ev => {
     case 'rs': await saveReport('m'); toast('保存しました'); settings(); break; case 'wr': G.set.w = { ...A.DEFAULTS.w }; G.set.pastWeight = A.DEFAULTS.pastWeight; await saveSet(); settings(); break;
     case 'bk': file(`gyokai-backup-${iso(jst())}.json`, JSON.stringify(await S.backup()), 'application/json'); break; case 'ce': file(`gyokai-records-${iso(jst())}.csv`, S.toCsv(G.recs), 'text/csv'); break;
     case 'bi': { const f = await pick('.json,application/json'); if (f) try { const j = JSON.parse(await f.text()); if (!confirm(`${j.records?.length ?? 0}件の記録を復元します。同じ記録と設定は上書きされます。よろしいですか？`)) break; const n = await S.restore(j); await loadUser(); compute(); badge(); settings(); toast(`${n}件を復元しました`); } catch (x) { toast(x instanceof SyntaxError ? 'ファイルを読み取れませんでした' : x.message); } break; }
+    case 'dd': clean(); break;
     case 'csvin': { const f = await pick('.csv,text/csv'); if (f) importCsv(f); break; }
   }
 });
