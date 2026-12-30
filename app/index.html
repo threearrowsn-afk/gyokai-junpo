@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>魚貝旬報</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#10294a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="魚貝旬報">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><button id="back" aria-label="戻る" hidden>‹</button><a href="#/home" class="logo">魚貝旬報</a><a href="#/settings" class="gear">設定</a></header>
+<main id="main"><p class="nodata">読み込んでいます…</p></main>
+<nav id="tabs" aria-label="メニュー">
+<a href="#/home" data-p="home"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9h-6v-6H9v6H3z"/></svg>ホーム</a>
+<a href="#/market" data-p="market"><svg viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 8-9M15 5h5v5"/></svg>相場・検索</a>
+<a href="#/cal" data-p="cal"><svg viewBox="0 0 24 24"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4"/></svg>旬</a>
+<a href="#/log" data-p="log"><svg viewBox="0 0 24 24"><path d="M3 12c4-6 10-6 14 0-4 6-10 6-14 0zM17 12l4-4v8zM8 11v.5"/></svg>魚図鑑</a>
+<a href="#/order" data-p="order"><svg viewBox="0 0 24 24"><path d="M6 3h12v18H6zM9 8h6M9 12h6M9 16h4"/></svg>注文<b id="ob" hidden></b></a>
+</nav>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

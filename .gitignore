@@ -1,0 +1,6 @@
+# update.ps1 が毎回作り直す
+app/data/series/
+app/data/summary.json
+app/data/status.json
+# 再配布の可否が未確認のため公開しない
+app/data/plan.json

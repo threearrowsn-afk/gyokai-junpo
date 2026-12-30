@@ -1,0 +1,384 @@
+import * as A from './analysis.js';
+import * as S from './store.js';
+import { draw, spark } from './chart.js';
+
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)], main = $('#main');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const yen = n => n == null ? 'データなし' : Math.round(n).toLocaleString() + '円', n0 = n => n == null ? 'データなし' : Math.round(n).toLocaleString();
+const WD = '日月火水木金土', md = s => { const d = new Date(s + 'T00:00'); return `${d.getMonth() + 1}月${d.getDate()}日（${WD[d.getDay()]}）`; };
+// 日本時間の「今日」
+const jst = () => new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Tokyo' }));
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const link = n => '#/fish/' + encodeURIComponent(n), toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove('on'), 2800); };
+const G = { mk: null, fish: [], ph: {}, plan: null, st: null, set: null, recs: [], order: [], fav: {}, evs: [], R: null, loadedAt: 0 };
+
+async function json(u) { const r = await fetch(u, { cache: 'no-cache' }); if (!r.ok) throw new Error(`${u} ${r.status}`); return r.json(); }
+async function loadData() {
+  const [mk, txt, ph, plan, st] = await Promise.all([json('data/summary.json'), fetch('data/fish.txt', { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error('fish.txt'); return r.text(); }), json('data/photos.json').catch(() => ({ items: {} })), json('data/plan.json').catch(() => null), json('data/status.json').catch(() => null)]);
+  mk.byKey = {}; mk.byId = {}; for (const i of mk.items) { mk.byKey[`${i.kind}:${i.name}/${i.type}`] = i; mk.byId[i.id] = i; }
+  Object.assign(G, { mk, ph: ph.items, phAt: ph.checkedAt, plan, st, base: A.parseFish(txt), loadedAt: Date.now() });
+}
+async function loadUser() {
+  const s = await S.kv('settings', {}); G.set = { ...A.DEFAULTS, ...s, w: { ...A.DEFAULTS.w, ...s.w }, notify: { ...A.DEFAULTS.notify, ...s.notify } };
+  G.recs = (await S.all('records')).sort((a, b) => b.date.localeCompare(a.date)); G.order = await S.kv('order', []); G.fav = await S.kv('fav', {}); G.custom = await S.kv('custom', []); G.learned = await S.kv('learned', {});
+}
+function compute() {
+  const d = G.today = jst();
+  G.fish = [...G.base, ...G.custom.map(c => ({ sci: '', alias: [], win: [], spawn: '', origins: [], rarity: 5, taste: 3, raw: 't', cook: ['煮'], caution: [], items: [], note: '', conserve: '', ...c, custom: true }))];
+  G.evs = G.fish.map(f => { const e = A.evaluate(f, G.mk, d, G.set, G.recs); e.s = G.set; return e; });
+  G.ev = Object.fromEntries(G.evs.map(e => [e.f.name, e])); G.R = A.rankings(G.evs, d);
+}
+const saveSet = async () => { await S.setKv('settings', G.set); compute(); };
+const saveOrder = () => S.setKv('order', G.order).then(badge), badge = () => { const n = G.order.length; $('#ob').textContent = n || ''; $('#ob').hidden = !n; };
+
+// ---------- 部品 ----------
+const pic = (f, big) => { const p = G.ph[f.name]?.photo; return p ? `<img ${big ? '' : 'loading="lazy"'} src="${esc(p.u)}" alt="${esc(f.name)}" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg',textContent:'写真なし'}))">` : '<div class="noimg">写真なし</div>'; };
+const seaTag = se => `<span class="tag s-${se.st}">${A.STATE[se.st]}</span>`;
+const devTag = c => c ? `<span class="tag d-${A.band(c.dev)[1]}">${A.band(c.dev)[0]} ${c.dev > 0 ? '+' : '−'}${Math.abs(Math.round(c.dev))}%</span>` : '<span class="tag d-x">価格評価なし</span>';
+const KN = { fact: '事実', know: '一般知識', guess: '推測', fut: '見通し' };
+const why = (l, n = 9) => `<ul class="why">${l.slice(0, n).map(r => `<li><i class="k-${r.k}">${KN[r.k]}</i>${esc(r.t)}</li>`).join('')}</ul>`;
+const price = (it, c) => it ? `<b class="price">${it.last.v.toLocaleString()}<small>円/kg</small></b>` : '<b class="price none">データなし</b>';
+function card(e, o = {}) {
+  const it = o.it || e.it, c = o.c || e.cmp, f = e.f;
+  return `<li class="card${o.lux ? ' lux' : ''}"><a href="${link(f.name)}">${o.no ? `<span class="no">${o.no}</span>` : ''}<div class="ph">${pic(f)}</div><div class="bd"><h3>${esc(f.name)}${it?.type ? `<small>${it.type}</small>` : ''}${it?.kind === 5 ? '<small>冷凍</small>' : ''}${e.eaten ? '<small class="ate">食べた</small>' : ''}</h3><div class="row">${price(it)}${it ? spark(it.spark) : ''}</div><div class="tags">${seaTag(e.se)}${devTag(c)}${o.score && e.score != null ? `<span class="tag sc">${e.full ? '' : '参考 '}${e.score}点</span>` : ''}${o.lux && c.dev < 0 ? '<span class="tag gold">高級魚の値下がり</span>' : ''}${c && c.conf === '低' ? '<span class="tag">比較精度 低</span>' : ''}${o.tag || ''}</div></div></a>${o.why || ''}<button class="add" data-add="${esc(f.name)}">注文候補に追加</button></li>`;
+}
+const list = (h, l, empty = '該当なし') => l.length ? `<ul class="cards">${l.map((x, i) => h(x, i)).join('')}</ul>` : `<p class="nodata">${empty}</p>`;
+const chips = (l, fn) => l.length ? `<div class="chips">${l.map(e => `<a href="${link(e.f.name)}">${esc(e.f.name)}${fn ? `<small>${fn(e)}</small>` : ''}</a>`).join('')}</div>` : '<p class="nodata">該当なし</p>';
+const sec = (id, t, sub, body, open) => `<details class="sec" id="${id}" ${open ? 'open' : ''}><summary><h2>${t}</h2>${sub ? `<p>${sub}</p>` : ''}</summary>${body}</details>`;
+const topE = e => why(A.reasons(e, G.mk, G.today, G.recs), 4);
+
+// ---------- ホーム ----------
+function notices() {
+  const n = G.set.notify, o = [], R = G.R;
+  if (n.luxury) for (const x of R.B.filter(x => x.lux && x.c.dev <= -15 && x.c.conf !== '低').slice(0, 2)) o.push(['good', `${x.e.f.name}${x.it.type}が比較基準より${Math.abs(Math.round(x.c.dev))}%安い`, x.e.f.name]);
+  for (const [k, v] of Object.entries(G.fav)) {
+    const e = G.ev[k]; if (!e) continue;
+    if (n.target && v.target && e.it && e.it.last.v <= v.target) o.push(['good', `${k}が希望価格${yen(v.target)}/kgを下回った（卸売 ${yen(e.it.last.v)}/kg）`, k]);
+    if (n.fav && ['peak', 'start'].includes(e.se.st)) o.push(['gold', `お気に入りの${k}が旬（${A.STATE[e.se.st]}）`, k]);
+  }
+  if (n.ending) for (const e of R.F.filter(e => !e.eaten && e.se.left <= 15).slice(0, 2)) o.push(['gold', `${e.f.name}の旬は${e.se.endM}月末ごろまで`, e.f.name]);
+  if (n.rare) for (const e of R.E1.filter(e => e.f.rarity >= 4).slice(0, 2)) o.push(['info', `珍しい${e.f.name}の入荷を確認（${md(e.it.last.date)}）`, e.f.name]);
+  if (n.untried) for (const e of R.untried.filter(e => e.it && e.se.st === 'peak').slice(0, 1)) o.push(['info', `未経験の${e.f.name}が最盛期`, e.f.name]);
+  return o;
+}
+function verdict() {
+  const live = G.evs.filter(e => e.cmp && !e.it.group === !e.it.group && e.it.kind === 4), up = live.filter(e => e.cmp.dev >= 5).length, dn = live.filter(e => e.cmp.dev <= -5).length;
+  const avg = live.map(e => e.cmp.dev).sort((a, b) => a - b)[live.length >> 1] || 0, pk = G.evs.filter(e => e.se.st === 'peak' && !A.banned(e.f)).length;
+  const w = avg <= -5 ? '全体に割安な週' : avg >= 5 ? '全体に割高な週' : '全体は平年並みの週';
+  return { w, t: `価格を評価できた生鮮${live.length}種のうち、割安${dn}種・割高${up}種。中央値は基準比${avg > 0 ? '+' : ''}${Math.round(avg)}%。旬の最盛期は${pk}種。` };
+}
+function home() {
+  const d = G.today, R = G.R, mk = G.mk, v = verdict(), thu = d.getDay() === 4, late = (d - new Date(mk.latest + 'T00:00')) / 864e5, no = notices(), un = R.untried.slice(0, 16);
+  const thuMsg = thu ? (mk.latest === iso(d) ? '本日（木）の市場データを反映済みです。' : `本日（木）の市場データは未公表です。${md(mk.latest)}の確定データで表示しています。`) : '';
+  main.innerHTML = `<section class="hero"><p class="date">${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${WD[d.getDay()]}）</p><h1>${v.w}</h1><p>${v.t}</p>
+  <dl><div><dt>最新の取引日</dt><dd>${md(mk.latest)}</dd></div><div><dt>データ取得</dt><dd>${esc(mk.fetchedAt.slice(5, 16).replace('T', ' ').replace('-', '/'))}</dd></div></dl>
+  ${thuMsg ? `<p class="thu">${thuMsg}</p>` : ''}${late > 5 ? `<p class="warn">最新の取引日から${Math.floor(late)}日たっています。休市または未取得の可能性があります。</p>` : ''}${G.st?.errors?.length ? '<p class="warn">一部のデータを取得できませんでした。<a href="#/settings">詳細</a></p>' : ''}
+  <button id="upd">最新データに更新</button></section>
+  ${no.length ? `<ul class="notes">${no.map(x => `<li class="${x[0]}"><a href="${link(x[2])}">${esc(x[1])}</a></li>`).join('')}</ul>` : ''}
+  <nav class="jump">${[['A', '食べたい'], ['B', 'お買い得'], ['C', '今が旬'], ['H', '割高'], ['D', '見送り'], ['E', '珍しい'], ['F', '旬終了間近'], ['Gs', 'これから'], ['U', '未経験'], ['P', '予定数量']].map(x => `<button data-j="${x[0]}">${x[1]}</button>`).join('')}</nav>
+  ${sec('A', '今週、絶対に食べたい TOP10', '旬・価格・希少性・入荷を総合評価。市場価格を確認できた魚だけが対象', list((e, i) => card(e, { no: i + 1, score: 1, why: topE(e) }), R.A), true)}
+  ${sec('B', '今週のお買い得 TOP10', '同じ魚の過去の同時期・直近30日と比べて安いもの', list((x, i) => card(x.e, { ...x, no: i + 1 }), R.B, '基準より5%以上安い魚はありません'), true)}
+  ${sec('C', '価格に関係なく今食べるべき TOP10', '最盛期・旬の短さ・食味で選定（一般知識に基づく）', list((e, i) => card(e, { no: i + 1, why: topE(e) }), R.C))}
+  ${sec('H', '今週の割高', '基準より15%以上高いもの。旬なら買う価値がある場合もあります', list(x => card(x.e, x), R.high))}
+  ${sec('D', '購入を見送った方がよい魚介類', '理由が2つ以上重なったものだけを表示', list(x => card(x.e, { why: `<ul class="why">${x.w.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` }), R.D))}
+  ${sec('E', '珍しい・未経験の魚介類', '', `<h4>入荷を確認できたもの（公式日報）</h4>${list(e => card(e, { tag: '<span class="tag ok">入荷確認済み</span>' }), R.E1)}<h4>旬から入荷が期待されるもの（入荷は未確認）</h4>${chips(R.E2)}`)}
+  ${sec('F', '今食べないと旬を逃す', '45日以内に旬が終わるもの', chips(R.F, e => `${e.se.endM}月末ごろまで`), true)}
+  ${sec('Gs', 'これから旬を迎える', '来月から旬に入るもの', chips(R.G, e => `${e.se.nextM}月から`))}
+  ${sec('U', '旬の未経験の魚介類', '記録に「食べた」がないもの', chips(un))}
+  ${sec('P', '卸売予定数量', G.plan ? `${esc(G.plan.company)}・${md(G.plan.date)}分` : '', planTable())}
+  ${sec('O', '注文リスト', `${G.order.length}件`, `<p>${G.order.map(o => esc(o.fish)).join('、') || 'まだありません'}</p><a class="btn" href="#/order">注文文を作る</a>`)}`;
+}
+const planTable = () => { const p = G.plan; if (!p) return '<p class="nodata">データなし</p>'; const l = p.rows.filter(r => r.qty > 0); return `<table><tr><th>品目</th><th>主要産地</th><th>予定数量</th></tr>${l.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.origin || '―')}</td><td class="r">${n0(r.qty)}${r.unit}</td></tr>`).join('')}</table><p class="src">${esc(p.asOf)}時点の予定で、確定した入荷ではありません。株式会社うおいちの分は自動取得できないため、<a href="https://shijyou-yotei.city.osaka.jp/" target="_blank" rel="noopener">公表ページ</a>で確認してください。<br>出典：<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.file)}</a>（取得 ${esc(p.fetchedAt.slice(0, 16).replace('T', ' '))}）</p>`; };
+
+// ---------- 相場・検索 ----------
+const Q = { q: '', cat: '', sea: '', dev: '', rare: '', farm: '', ate: '', cook: '', stock: '', org: '', pmin: '', pmax: '', sort: 'score' };
+function market() {
+  const sel = (k, l, o) => `<label>${l}<select data-q="${k}"><option value="">すべて</option>${o.map(([v, t]) => `<option value="${v}" ${Q[k] === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
+  const orgs = [...new Set(G.fish.flatMap(f => f.origins))].sort();
+  main.innerHTML = `<h1 class="pg">相場・検索</h1><input id="q" type="search" placeholder="魚の名前・地方名・別名" value="${esc(Q.q)}" autocomplete="off"><details class="flt"><summary>絞り込み・並べ替え</summary><div class="fg">
+  ${sel('cat', '分類', Object.entries(A.CATS))}${sel('sea', '現在の旬', [['on', '旬のもの'], ['peak', '最盛期'], ['start', '旬の始まり'], ['ending', 'もうすぐ終わる'], ['off', '旬の外']])}${sel('dev', 'お買い得度', [['g', '割安'], ['gg', 'お買い得（15%以上安い）'], ['n', '通常'], ['r', '割高']])}${sel('stock', '入荷状況', [['y', '直近7日に掲載あり'], ['n', '掲載なし・不明']])}${sel('rare', '希少性', [['4', '4以上'], ['3', '3以上'], ['c', 'よく見かける']])}${sel('farm', '天然・養殖', [['天然', '天然'], ['養殖', '養殖'], ['冷凍', '冷凍'], ['生鮮', '生鮮']])}${sel('ate', '経験', [['n', '未経験'], ['y', '食べた'], ['fav', 'お気に入り']])}${sel('cook', '調理方法', Object.entries(A.COOK))}${sel('org', '産地', orgs.map(o => [o, o]))}
+  <label>卸売の下限<input data-q="pmin" type="number" inputmode="numeric" value="${Q.pmin}" placeholder="円/kg"></label><label>卸売の上限<input data-q="pmax" type="number" inputmode="numeric" value="${Q.pmax}" placeholder="円/kg"></label>
+  <label>並べ替え<select data-q="sort">${[['score', '評価が高い順'], ['cheap', '割安な順'], ['price', '価格が安い順'], ['name', '名前順']].map(([v, t]) => `<option value="${v}" ${Q.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div></details><div id="res"></div>`;
+  results();
+}
+function results() {
+  const q = Q; let l = G.evs.filter(e => {
+    const f = e.f, st = e.se.st, dv = e.cmp?.dev;
+    return A.matches(f, q.q) && (!q.cat || f.cat === q.cat) && (!q.sea || (q.sea === 'on' ? !['off', 'all'].includes(st) : q.sea === 'ending' ? e.se.left != null && e.se.left <= 45 : st === q.sea))
+      && (!q.dev || (dv != null && ({ g: dv <= -5, gg: dv <= -15, n: Math.abs(dv) < 5, r: dv >= 5 })[q.dev])) && (!q.stock || (q.stock === 'y') === !!e.it) && (!q.rare || (q.rare === 'c' ? f.rarity <= 2 : f.rarity >= +q.rare))
+      && (!q.farm || e.all.some(x => q.farm === '冷凍' ? x.it.kind === 5 : q.farm === '生鮮' ? x.it.kind === 4 : x.it.type === q.farm)) && (!q.ate || (q.ate === 'fav' ? !!G.fav[f.name] : (q.ate === 'y') === e.eaten)) && (!q.cook || f.cook.includes(q.cook)) && (!q.org || f.origins.includes(q.org) || e.it?.origins.some(o => o[0] === q.org))
+      && (!q.pmin || (e.it && e.it.last.v >= +q.pmin)) && (!q.pmax || (e.it && e.it.last.v <= +q.pmax));
+  });
+  const inf = (v, d) => v == null ? d : v, K = { score: (a, b) => (b.full - a.full) || inf(b.score, -1) - inf(a.score, -1), cheap: (a, b) => inf(a.cmp?.dev, 1e9) - inf(b.cmp?.dev, 1e9), price: (a, b) => inf(a.it?.last.v, 1e9) - inf(b.it?.last.v, 1e9), name: (a, b) => a.f.name.localeCompare(b.f.name, 'ja') };
+  l = q.q ? l.sort((a, b) => A.hitRank(a.f, q.q) - A.hitRank(b.f, q.q) || K[q.sort](a, b)) : l.sort(K[q.sort]);
+  const used = new Set(G.fish.flatMap(f => f.items.filter(i => !i.approx).map(i => i.ref))), n = A.norm(q.q);
+  const its = G.mk.items.filter(i => (n ? A.norm(i.name).includes(n) : !['cat', 'sea', 'dev', 'rare', 'ate', 'cook', 'org', 'farm', 'stock'].some(k => q[k])) && !used.has(`${i.kind}:${i.name}/${i.type}`));
+  $('#res').innerHTML = `<p class="cnt">${l.length}種</p>${list(e => card(e, { score: 1 }), l.slice(0, results.n = results.n || 40))}${l.length > results.n ? '<button class="btn wide" id="more">さらに表示</button>' : ''}
+  ${!l.length && q.q ? unknown(q.q) : ''}${its.length ? `<h2 class="sub">公式日報のその他の品目（加工品・類全体など）</h2><ul class="lines">${its.map(i => { const c = A.isFresh(i, G.mk) && A.compare(i, G.set); return `<li><a href="#/item/${i.id}"><span>${esc(i.name)}${i.type ? ' ' + i.type : ''}</span><b>${i.last ? yen(i.last.v) : 'データなし'}</b>${c ? devTag(c) : `<span class="tag d-x">${i.last ? md(i.last.date) : ''}</span>`}</a></li>`; }).join('')}</ul>` : ''}`;
+}
+const ext = n => { const q = encodeURIComponent(n); return `<div class="exts"><a target="_blank" rel="noopener" href="https://www.google.com/search?q=${q}+site%3Azukan-bouz.com">ぼうずコンニャク図鑑で探す</a><a target="_blank" rel="noopener" href="https://ja.wikipedia.org/w/index.php?search=${q}">Wikipediaで探す</a><a target="_blank" rel="noopener" href="https://www.google.com/search?q=${q}+%E6%97%AC+site%3Ago.jp">水産庁・農水省などで探す</a></div>`; };
+const unknown = n => `<div class="box"><h3>「${esc(n)}」は図鑑にありません</h3><p>外部の図鑑で調べ、分かったことを図鑑に登録できます。市場価格は公式日報に品目がないため「データなし」になります。</p>${ext(n)}<button class="btn" data-new="${esc(n)}">図鑑に登録する</button></div>`;
+
+// ---------- 詳細 ----------
+const SRC = '一般的な水産知識をもとに編集（2026-12-27）。文献との個別照合は未実施';
+async function detail(name) {
+  const e = G.ev[name]; if (!e) { main.innerHTML = unknown(name); return; }
+  const f = e.f, ad = A.advice(f), se = e.se, ph = G.ph[f.name]?.photo, rs = A.reasons(e, G.mk, G.today, G.recs), my = G.recs.filter(r => r.fish === f.name), ban = A.banned(f), fv = G.fav[f.name], its = e.all, fz = A.FISHING[f.name];
+  const pl = G.plan?.rows.filter(r => { const n = A.norm(r.name.replace(/（.*/, '')); return f.items.some(i => !i.approx && A.norm(i.ref.split(':')[1].split('/')[0]) === n) || [f.name, ...f.alias].some(a => A.norm(a) === n); }) || [];
+  const N = { season: '旬・食味', price: 'お買い得度', rare: '希少性', supply: '入荷状況', origin: '産地情報' };
+  main.innerHTML = `<article class="dt"><div class="big">${pic(f, 1)}</div>${ph ? `<p class="cr">写真：${esc(ph.a || '作者不明')} / <a target="_blank" rel="noopener" href="${esc(ph.p)}">${esc(ph.l)}</a>（Wikimedia Commons）</p>` : ''}
+  <h1>${esc(f.name)}</h1><p class="al">${esc(f.alias.join('・'))}</p><div class="tags">${seaTag(se)}${devTag(e.cmp)}${e.eaten ? '<span class="tag ok">食べた</span>' : '<span class="tag">未経験</span>'}</div>
+  ${ban ? '<p class="warn">この種は、販売禁止・毒・資源保護・食味などの理由から、おすすめの対象外です。</p>' : ''}${f.conserve ? `<p class="warn">${f.conserve}</p>` : ''}
+  <div class="acts"><button class="btn" data-add="${esc(f.name)}">注文候補に追加</button><button class="btn sub" data-rec="${esc(f.name)}">記録する</button><button class="btn sub" id="fav">${fv ? '★ お気に入り' : '☆ お気に入り'}</button></div>
+  ${fv ? `<label class="tgt">希望価格（卸売 円/kg）を下回ったら知らせる<input id="tg" type="number" inputmode="numeric" value="${fv.target || ''}"></label>` : ''}
+  ${ban ? '' : `<section><h2>評価</h2>${e.score == null ? '<p class="nodata">評価できる情報がありません</p>' : `<p class="score"><b>${e.score}</b>点${e.full ? `　${A.grade(e.score)}` : '（参考値：一部の項目だけで計算）'}</p>`}<div class="parts">${Object.keys(N).map(k => `<div><span>${N[k]}</span><i><u style="width:${e.part[k] == null ? 0 : e.part[k] / (G.set.w[k] || 1) * 100}%"></u></i><b>${e.part[k] == null ? '未評価' : Math.round(e.part[k]) + '/' + G.set.w[k]}</b></div>`).join('')}</div><p class="src">情報の信頼度：${e.conf}。未評価の項目は点数に含めていません。</p>${why(rs)}</section>`}
+  <section><h2>価格</h2>${its.length ? `<div class="seg" id="is">${its.map((x, i) => `<button data-i="${i}">${x.approx ? '参考：' : ''}${x.it.name}${x.it.type ? ' ' + x.it.type : ''}</button>`).join('')}</div><div id="pv"></div>` : '<p class="nodata">データなし</p><p class="src">大阪市の公式日報に、この魚の個別品目がありません。「その他魚」などに含まれるため相場は分かりません。入荷がないという意味ではありません。</p>'}
+  <h3>${esc(G.set.shop)}での購入参考価格</h3>${shopRef(e, my)}</section>
+  <section><h2>入荷</h2>${pl.length ? `<table>${pl.map(r => `<tr><td>${esc(r.name)}</td><td>${esc(r.origin || '―')}</td><td class="r">${r.qty ? n0(r.qty) + r.unit : '予定なし'}</td></tr>`).join('')}</table><p class="src">卸売予定数量：大水 ${md(G.plan.date)}分（確定ではありません）</p>` : '<p class="nodata">卸売予定数量：データなし</p>'}<p>期待できる産地：${esc(f.origins.join('、') || 'データなし')}</p>${outlook(e)}</section>
+  <section><h2>旬</h2>${calRow(f)}<dl class="kv"><dt>食味の旬</dt><dd>${A.seasonText(f)}</dd><dt>現在</dt><dd>${A.STATE[se.st]}${se.left != null ? `（残り約${se.left}日）` : ''}${se.wait ? `（次は${se.nextM}月ごろから）` : ''}</dd><dt>脂がのる時期</dt><dd>${f.win.length ? '最盛期が目安' : 'データなし'}</dd><dt>産卵期</dt><dd>${esc(f.spawn || 'データなし')}</dd><dt>漁期・解禁</dt><dd>${fz ? esc(fz[1]) + '。最新の公示を確認してください' : 'データなし'}</dd></dl>${mqBar(its.find(x => !x.approx))}<p class="src">旬は産地で前後します（南ほど早い傾向）。${SRC}</p></section>
+  <section><h2>特徴</h2><p>${esc(f.note || 'データなし')}</p><dl class="kv"><dt>学名</dt><dd>${f.sci ? `<i>${esc(f.sci)}</i>${G.ph[f.name]?.v ? `（${G.ph[f.name].v}で照合済み）` : '（未照合）'}` : 'データなし'}</dd><dt>分類</dt><dd>${A.CATS[f.cat]}</dd><dt>流通</dt><dd>${[...new Set(its.filter(x => !x.approx).map(x => ({ 4: '生鮮', 5: '冷凍', 6: '加工' })[x.it.kind] + (x.it.type ? '・' + x.it.type : '')))].join('、') || 'データなし'}</dd><dt>希少性</dt><dd>${'●'.repeat(f.rarity)}${'○'.repeat(5 - f.rarity)}</dd><dt>食味</dt><dd>${'●'.repeat(f.taste)}${'○'.repeat(5 - f.taste)}</dd></dl></section>
+  <section><h2>買うときのアドバイス</h2><dl class="kv"><dt>産地</dt><dd>${esc(f.origins.slice(0, 4).join('、') || 'データなし')}</dd><dt>サイズ</dt><dd>個別データなし。同じ種なら中〜大型の方が脂がのりやすい傾向</dd><dt>天然・養殖</dt><dd>${its.some(x => x.it.type === '養殖') ? '養殖は脂と価格が安定、天然は旬の香りと身の締まりが持ち味' : 'データなし'}</dd><dt>鮮度</dt><dd>${ad.fresh}</dd><dt>身質</dt><dd>${ad.meat}</dd><dt>店で確認</dt><dd>${ad.check}</dd><dt>買い方</dt><dd>${ad.form}</dd><dt>歩留まり</dt><dd>${ad.yield}（分類ごとの目安）</dd><dt>保存</dt><dd>${ad.keep}</dd></dl></section>
+  <section><h2>料理</h2>${ban ? '<p class="nodata">食用の案内はしていません</p>' : `<p class="best">いちばんのおすすめ：<b>${A.COOK[f.cook[0]] || '―'}</b></p><p>${f.cook.slice(1).map(c => A.COOK[c]).join('、')}</p><p><b>生食：</b>${{ o: '生食用と確認できた新鮮なものなら可', t: '寄生虫・鮮度・処理の条件がそろう場合だけ。店で「生食できるか」を必ず確認', x: '生食しない。加熱して食べる' }[f.raw]}</p><p><b>熟成：</b>${f.cook.includes('熟') ? '向くとされるが、温度管理と衛生知識が必要。店で熟成済みを買うのが安全' : f.raw === 'o' ? '家庭での長期熟成は勧めません。寝かせる日数は店に相談を' : '勧めません'}</p>`}
+  ${f.caution.length ? `<ul class="caut">${f.caution.map(c => `<li>${A.CAUTION[c] || ''}</li>`).join('')}</ul>` : ''}</section>
+  <section><h2>自分の記録</h2>${my.length ? recList(my) : '<p class="nodata">まだ記録がありません</p>'}</section><section><h2>さらに調べる</h2>${ext(f.name)}</section>
+  ${f.custom ? `<button class="btn sub wide" data-delc="${esc(f.name)}">図鑑から削除</button>` : ''}</article>`;
+  if (its.length) { const go = i => { $$('#is button').forEach((b, k) => b.classList.toggle('on', k === i)); itemView($('#pv'), its[i].it, my, its[i].approx); }; $('#is').onclick = ev => ev.target.dataset.i && go(+ev.target.dataset.i); go(Math.max(0, its.findIndex(x => x.it === e.it))); }
+}
+function outlook(e) {
+  const s = e.sup, it = e.it; if (!it) return '<p>入荷の見通し：<span class="tag k-fut">見通し</span> 市場データがないため判断できません。</p>';
+  const m = G.today.getMonth(), a = it.mq[m], b = it.mq[(m + 1) % 12], t = a && b ? (b > a * 1.15 ? '来月は例年、入荷が増える時期です' : b < a * .85 ? '来月は例年、入荷が減る時期です' : '来月も例年、同程度の入荷です') : 'データ不足';
+  return `<p>直近7日の平均 ${n0(s?.q)}kg/日、前週 ${n0(s?.prev)}kg/日、前年同時期 ${n0(s?.ly)}kg/日</p><p><i class="k-fut kk">見通し</i>${t}（2024年以降の月別実績からの推定）。</p>`;
+}
+const mqBar = x => { if (!x) return ''; const m = Math.max(...x.it.mq.map(v => v || 0)); if (!m) return ''; return `<h3>入荷の多い時期（本場の実績）</h3><div class="mq">${x.it.mq.map((v, i) => `<div title="${i + 1}月 ${n0(v)}kg/日"><u style="height:${Math.max(1, (v || 0) / m * 48)}px"></u><span>${i + 1}</span></div>`).join('')}</div><p class="src">${esc(x.it.name)}${x.it.type}の月別平均取扱量（最大 ${n0(m)}kg/日）。食味の旬とは別の指標です。</p>`; };
+// 購入参考価格。天然と養殖は相場が違うので、比率も掛ける相手の相場も区分ごとに分ける。
+function shopRef(e, my) {
+  const all = my.filter(r => r.unit && r.shop === G.set.shop), kind = e.it?.kind, live = e.all.filter(x => !x.approx && A.isFresh(x.it, G.mk) && x.it.kind === kind).map(x => x.it), both = new Set(e.all.filter(x => !x.approx).map(x => x.it.type)), split = both.has('天然') && both.has('養殖');
+  const one = (it, rs) => {
+    const w = rs.filter(r => !r.form || r.form === '丸魚'), p = w.length ? w : rs, k = p.map(r => r.unit / r.wholesale).sort((a, b) => a - b), r = k[k.length >> 1];
+    return `${split ? `<p>${it.type}</p>` : ''}<p class="score"><b>${yen(Math.round(it.last.v * r / 10) * 10)}</b>/kg 前後</p><p class="src">購入実績${k.length}件の「購入単価÷卸売価格」の中央値 ${r.toFixed(2)}倍で推定${k.length < 5 ? '。<b>実績が少なく精度は低い</b>' : ''}。どちらも税込で比較。${w.length ? '' : '<b>腹・貝柱など部位の実績だけから計算しているため、丸魚には当てはまりません。</b>'}加工費・歩留まり・品質差を含みます。</p>`;
+  };
+  const h = (split ? live : live.slice(0, 1)).map(it => [it, all.filter(r => r.wholesale && (!split || r.farm === it.type))]).filter(x => x[1].length).map(x => one(...x)).join('');
+  return h || `<p class="nodata">データなし</p><p class="src">${all.length ? `購入実績 ${all.length}件（直近 ${yen(all[0].unit)}/kg）。直近または購入時期の卸売価格がないか、天然・養殖が未入力のため算出できません。` : '売渡伝票から購入を登録すると、卸売価格との比率から算出します。'}</p>`;
+}const SC = {}; const series = async id => SC[id] || (SC[id] = json(`data/series/${id}.json`).catch(x => { delete SC[id]; throw x; }));
+async function itemView(box, it, my = [], approx) {
+  const c = A.compare(it, G.set), fr = A.isFresh(it, G.mk), a = (x, n = 1) => x && x[1] >= n ? `${yen(x[0])} <small>${x[1]}日分</small>` : 'データなし', ago = d => { const p = new Date(it.last.date + 'T00:00'); p.setDate(p.getDate() - d); return iso(p); };
+  const pr = it.prev ? (it.last.v / it.prev[1] - 1) * 100 : null, wk = it.week[1] ? (it.last.v / it.week[0] - 1) * 100 : null, sg = x => x == null ? 'データなし' : `${x > 0 ? '+' : ''}${x.toFixed(1)}%`;
+  box.innerHTML = `${approx ? '<p class="warn">この魚だけの価格ではなく、近い種類をまとめた公式品目の価格です。評価には使っていません。</p>' : ''}${it.last ? `<p class="lead">${price(it)} ${fr && !approx ? devTag(c) : ''}</p><p class="src">${md(it.last.date)}・本場・${it.method}の代表値${fr ? '' : '（<b>直近7日の掲載なし。過去の価格です</b>）'}</p>` : '<p class="nodata">データなし</p>'}
+  <div class="seg" id="rg">${[['7日', 7], ['30日', 30], ['90日', 90], ['1年', 365], ['3年', 1095], ['5年', 1826]].map(x => `<button data-d="${x[1]}">${x[0]}</button>`).join('')}</div><div class="chart" id="ch"></div>
+  <table class="pt"><tr><th>前回取引日比</th><td>${sg(pr)}</td></tr><tr><th>前週比</th><td>${sg(wk)}</td></tr><tr><th>過去30日平均</th><td>${a(it.a30)}</td></tr><tr><th>過去90日平均</th><td>${a(it.a90)}</td></tr>${[1, 2, 3, 4, 5].map(y => { const p = it.past.find(p => it.last && p[0] === +it.last.date.slice(0, 4) - y); return y > 3 && !p ? '' : `<tr><th>${y}年前の同時期</th><td>${p ? `${yen(p[1])} <small>${p[2]}日分</small>` : 'データなし'}</td></tr>`; }).join('')}<tr><th>評価に使う価格</th><td>${c ? `${yen(c.now)} <small>直近${c.used}回の中央値</small>` : 'データなし'}</td></tr><tr><th>比較基準</th><td>${c ? yen(c.base) : 'データなし'}</td></tr></table>${c ? `<p class="src">比較基準：${c.desc}。サンプル計${c.n}日。価格乖離率＝（評価に使う価格÷比較基準−1）×100＝${c.dev > 0 ? '+' : ''}${c.dev.toFixed(1)}%。比較精度：${c.conf}（産地・サイズ・品質の違いは補正できていません）。</p>` : '<p class="src">比較に必要な5日分以上のデータがないため、割安・割高は判定しません。</p>'}
+  <h3>${md(it.lastDate)}の産地別価格（円）</h3>${oTable(it.origins)}<p class="src">取扱量 ${it.qty == null ? 'データなし' : n0(it.qty) + 'kg'}（品目合計）。公式の定義では、中値は「最も総販売量の多い販売価格」、安値は「中値未満で総販売量の多い販売価格」で、いずれも税込です。代表値は掲載産地の中値の中央値（中値がない産地は高値と安値の平均）で、本アプリが加工した値です。せりと相対は混ぜていません。<br>出典：<a target="_blank" rel="noopener" href="https://www.shijou.city.osaka.jp/sikyomap/sikyo/">大阪市中央卸売市場 市況情報</a>を加工して作成（取得 ${esc(G.mk.fetchedAt.slice(0, 16).replace('T', ' '))}）</p><details><summary>グラフの数値を表で見る</summary><div id="tb"></div></details>`;
+  let D; try { D = await series(it.id); } catch { $('#ch', box).innerHTML = '<p class="nodata">推移データを読み込めませんでした</p>'; return; }
+  const go = n => {
+    $$('#rg button', box).forEach(b => b.classList.toggle('on', +b.dataset.d === n)); const to = new Date(G.mk.latest + 'T00:00').getTime(), from = to - n * 864e5, buys = my.filter(r => r.unit).map(r => ({ d: r.date, v: r.unit })); let pts, ly = [];
+    if (n > 1100) pts = D.months.map(m => ({ d: m[0] + '-15', v: m[2], q: m[1] })); else {
+      pts = D.rows.map(r => ({ d: r[0], v: r[2], q: r[1], hi: r[3], lo: r[4] }));
+      if (n <= 365) ly = D.rows.filter(r => r[2] != null).map(r => { const d = new Date(r[0] + 'T00:00'); d.setFullYear(d.getFullYear() + 1); return { d: iso(d), v: r[2] }; });
+    }
+    draw($('#ch', box), { pts, ly, base: n <= 1100 && c ? c.base : null, buys, from, to: to + (n < 40 ? 3e7 : 0), gap: n > 1100 ? 45 : 12, qLabel: n > 1100 ? '月間取扱量 kg' : '取扱量 kg/日' });
+    if (n > 1100) $('#ch', box).insertAdjacentHTML('beforeend', '<p class="src">5年表示は公式月報の「平均価格」（金額÷数量）です。日報の代表値とは定義が違うため直接比べられません。月報は2022年1月から取得しています。</p>');
+    const s = pts.filter(p => new Date(p.d + 'T00:00') >= from).reverse(); $('#tb', box).innerHTML = `<div class="scr"><table><tr><th>日付</th><th>代表値</th><th>高値</th><th>安値</th><th>数量kg</th></tr>${s.slice(0, 400).map(p => `<tr><td>${n > 1100 ? p.d.slice(0, 7) : p.d}</td><td class="r">${p.v == null ? '―' : n0(p.v)}</td><td class="r">${p.hi == null ? '―' : n0(p.hi)}</td><td class="r">${p.lo == null ? '―' : n0(p.lo)}</td><td class="r">${p.q == null ? '―' : n0(p.q)}</td></tr>`).join('')}</table></div>`;
+  };
+  $('#rg', box).onclick = ev => ev.target.dataset.d && go(+ev.target.dataset.d); go(90);
+}
+const oTable = o => o.length ? `<div class="scr"><table class="ot"><tr><th rowspan="2">産地</th><th rowspan="2">単位</th><th colspan="3">せり</th><th colspan="3">相対</th></tr><tr>${'<th>高</th><th>中</th><th>安</th>'.repeat(2)}</tr>${o.map(x => `<tr><td>${esc(x[0])}</td><td>${x[1]}${esc(x[2])}</td>${x.slice(3).map(v => `<td class="r">${v == null ? '―' : v.toLocaleString()}</td>`).join('')}</tr>`).join('')}</table></div>` : '<p class="nodata">データなし</p>';
+function itemPage(id) { const it = G.mk.byId[id]; if (!it) return main.innerHTML = '<p class="nodata">品目が見つかりません</p>'; main.innerHTML = `<article class="dt"><h1>${esc(it.name)}${it.type ? ' ' + it.type : ''}</h1><p class="al">公式日報の品目：${esc(it.official)}</p><section id="pv"></section></article>`; itemView($('#pv'), it); }
+
+// ---------- 旬カレンダー ----------
+const C = { m: 0, cat: '', un: false };
+const calRow = f => { const z = A.FISHING[f.name], now = G.today.getMonth() + 1; return `<div class="cal">${Array.from({ length: 12 }, (_, i) => { const m = i + 1; return `<div class="c-${A.monthState(f, m)}${m === now ? ' now' : ''}"><span>${m}</span>${z ? `<u class="${z[0].includes(m) ? 'fi' : 'cl'}"></u>` : ''}</div>`; }).join('')}</div>`; };
+function calendar() {
+  C.m ||= G.today.getMonth() + 1; const st = f => A.monthState(f, C.m), rk = { peak: 0, start: 1, end: 2 };
+  const l = G.evs.filter(e => !A.banned(e.f) && st(e.f) in rk && (!C.cat || e.f.cat === C.cat) && (!C.un || !e.eaten)).sort((a, b) => rk[st(a.f)] - rk[st(b.f)] || b.f.taste - a.f.taste);
+  main.innerHTML = `<h1 class="pg">旬カレンダー</h1><div class="mon">${Array.from({ length: 12 }, (_, i) => `<button data-m="${i + 1}" class="${C.m === i + 1 ? 'on' : ''}">${i + 1}月</button>`).join('')}</div>
+  <div class="fg two"><label>分類<select id="cc"><option value="">すべて</option>${Object.entries(A.CATS).map(([k, v]) => `<option value="${k}" ${C.cat === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label><label class="ck"><input type="checkbox" id="cu" ${C.un ? 'checked' : ''}>まだ食べていないものだけ</label></div>
+  <p class="lgd"><i class="c-start"></i>始まり<i class="c-peak"></i>最盛期<i class="c-end"></i>終盤<i class="c-off"></i>旬以外<i class="fi"></i>漁期<i class="cl"></i>禁漁の目安</p><p class="cnt">${C.m}月が旬：${l.length}種</p>
+  <ul class="cl-l">${l.map(e => `<li><a href="${link(e.f.name)}"><b>${esc(e.f.name)}</b>${e.eaten ? '<small class="ate">食べた</small>' : ''}${calRow(e.f)}</a></li>`).join('')}</ul><p class="src">${SRC}。漁期は代表的な産地の例で、年・県により変わります。帯の表示がない魚は漁期データなしです。</p>`;
+}
+
+// ---------- 食べた魚図鑑・記録 ----------
+const recList = l => `<ul class="recs">${l.map(r => `<li><a href="#/record/${r.id}"><b>${esc(r.fish)}</b><span>${r.date.replace(/-/g, '/')}　${esc([r.origin, r.farm].filter(Boolean).join('・'))}</span><span>${r.price ? yen(r.price) : ''}${r.unit ? `（${yen(r.unit)}/kg）` : ''}${r.wholesale && r.unit ? ` 卸売の${(r.unit / r.wholesale).toFixed(2)}倍` : ''}</span>${r.taste ? `<em>${'★'.repeat(r.taste)}</em>` : r.ate ? '' : '<em class="g">購入のみ</em>'}</a></li>`).join('')}</ul>`;
+function logPage() {
+  const ate = G.recs.filter(r => r.ate), set = l => new Set(l.map(r => r.fish)), y = String(G.today.getFullYear()), ym = iso(G.today).slice(0, 7), S1 = set(ate), tgt = G.fish.filter(f => !A.banned(f));
+  const best = [...ate].filter(r => r.taste).sort((a, b) => b.taste - a.taste || (b.fat || 0) - (a.fat || 0)).slice(0, 5), val = G.recs.filter(r => r.unit && r.wholesale).sort((a, b) => a.unit / a.wholesale - b.unit / b.wholesale).slice(0, 5), ag = [...set(ate.filter(r => r.again))];
+  main.innerHTML = `<h1 class="pg">食べた魚図鑑</h1><div class="stats"><div><b>${S1.size}</b>累計の種類</div><div><b>${set(ate.filter(r => r.date.startsWith(y))).size}</b>今年</div><div><b>${set(ate.filter(r => r.date.startsWith(ym))).size}</b>今月</div></div>
+  <div class="acts col"><a class="btn" href="#/scan">売渡伝票から登録</a><a class="btn sub" href="#/record/new">1件ずつ登録</a><button class="btn sub" id="csvin">CSVで一括登録</button></div>
+  <section><h2>分類別の達成率</h2><div class="parts">${Object.entries(A.CATS).map(([k, v]) => { const t = tgt.filter(f => f.cat === k), n = t.filter(f => S1.has(f.name)).length; return `<div><span>${v}</span><i><u style="width:${n / t.length * 100}%"></u></i><b>${n}/${t.length}</b></div>`; }).join('')}</div></section>
+  ${best.length ? `<section><h2>最もおいしかった</h2>${recList(best)}</section>` : ''}${val.length ? `<section><h2>最もお買い得だった</h2><p class="src">購入単価÷同時期の卸売価格が低い順</p>${recList(val)}</section>` : ''}${ag.length ? `<section><h2>もう一度食べたい</h2>${chips(ag.map(n => G.ev[n]).filter(Boolean))}</section>` : ''}
+  <section><h2>図鑑</h2><div class="dex">${tgt.map(f => `<a href="${link(f.name)}" class="${S1.has(f.name) ? 'got' : ''}">${S1.has(f.name) ? pic(f) : '<div class="noimg">？</div>'}<span>${esc(f.name)}</span></a>`).join('')}</div></section>
+  <section><h2>すべての記録（${G.recs.length}件）</h2>${G.recs.length ? recList(G.recs) : '<p class="nodata">まだ記録がありません</p>'}</section>`;
+}
+// 購入日（なければ直前7日以内の取引日）の卸売代表値
+async function wholesale(name, date, farm) {
+  const e = G.ev[name]; if (!e) return null; const x = e.all.filter(x => !x.approx); if (!x.length) return null;
+  const k = x[0].it.kind, c = x.filter(y => y.it.kind === k), h = c.length > 1 ? c.find(y => y.it.type && y.it.type === farm) : !farm || !c[0].it.type || c[0].it.type === farm ? c[0] : null; if (!h) return null; // 天然と養殖の両方があり、どちらか不明なら比べない
+  try { const r = (await series(h.it.id)).rows.filter(r => r[0] <= date && r[2] != null).at(-1); return r && (new Date(date) - new Date(r[0])) / 864e5 <= 7 ? { v: r[2], d: r[0] } : null; } catch { return null; }
+}
+async function saveRec(r) {
+  r.id ||= S.uid(); r.unit = r.price && r.weight ? Math.round(r.price * (r.taxEx ? 1.08 : 1) / r.weight * 1000) : (r.unit || ''); const w = await wholesale(r.fish, r.date, r.farm); r.wholesale = w?.v || ''; r.wholesaleDate = w?.d || ''; await S.put('records', r);
+}
+const fishList = () => `<datalist id="fl">${G.fish.map(f => `<option value="${esc(f.name)}">`).join('')}</datalist>`;
+const FORMS = ['丸魚', '片身', '柵', '切り身', '刺身', '腹', '背', '半身', '貝柱', 'カマ', '頭', 'むき身', '殻付き', '活け'];
+async function recForm(id, preset) {
+  const r = id === 'new' ? { date: iso(G.today), shop: G.set.shop, fish: preset || '', ate: true, photos: [] } : await S.get('records', id); if (!r) return main.innerHTML = '<p class="nodata">記録が見つかりません</p>';
+  const inp = (k, l, t = 'text', a = '') => `<label>${l}<input name="${k}" type="${t}" value="${esc(r[k])}" ${a}></label>`, sl = (k, l, o) => `<label>${l}<select name="${k}"><option value=""></option>${o.map(v => `<option ${String(r[k]) === String(v) ? 'selected' : ''}>${v}</option>`).join('')}</select></label>`, st = (k, l) => sl(k, l, [5, 4, 3, 2, 1]);
+  const ph = await Promise.all((r.photos || []).map(async p => [p, await S.get('photos', p)]));
+  main.innerHTML = `<h1 class="pg">${id === 'new' ? '購入・食事を記録' : '記録を編集'}</h1><form id="rf" class="fg">${inp('fish', '魚介類名', 'text', 'required list="fl"')}${fishList()}${inp('date', '購入日', 'date', 'required')}${inp('shop', '購入店舗')}${inp('origin', '産地')}${sl('farm', '天然・養殖', ['天然', '養殖'])}${sl('frozen', '生鮮・冷凍', ['生鮮', '冷凍'])}${inp('weight', '重量（g）', 'number', 'min="0" step="any" inputmode="decimal"')}${inp('qty', '数量')}${inp('size', 'サイズ')}${inp('price', '金額（円）', 'number', 'min="0" inputmode="numeric"')}${sl('form', '購入形態', FORMS)}${inp('process', '処理方法')}
+  <label class="ck full"><input type="checkbox" name="taxEx" ${r.taxEx ? 'checked' : ''}>金額は税抜（8%）</label><label class="ck full"><input type="checkbox" name="ate" ${r.ate ? 'checked' : ''}>食べた（図鑑に登録）</label>${inp('cook', '調理方法')}${st('taste', '味（5が最高）')}${st('fat', '脂の乗り')}${st('texture', '食感')}${st('aroma', '香り')}<label class="ck"><input type="checkbox" name="again" ${r.again ? 'checked' : ''}>また食べたい</label><label class="full">感想<textarea name="memo" rows="3">${esc(r.memo)}</textarea></label>
+  <label class="full">写真を追加（購入時・料理後）<input type="file" id="pf" accept="image/*" multiple></label><div class="full thumbs" id="th">${ph.filter(p => p[1]).map(p => `<figure><img src="${p[1]}" alt="記録写真"><button type="button" data-rp="${p[0]}">外す</button></figure>`).join('')}</div>${r.unit ? `<p class="full src">kg換算（税込） ${yen(r.unit)}/kg　同時期の卸売 ${r.wholesale ? yen(r.wholesale) + '/kg（' + r.wholesaleDate + '）差 ' + yen(r.unit - r.wholesale) : 'データなし'}</p>` : ''}
+  <button class="btn full">保存する</button>${id === 'new' ? '' : '<button type="button" class="btn sub full" id="rd">この記録を削除</button>'}</form>`;
+  r.photos ||= []; const fresh = [];
+  $('#th').onclick = ev => { const p = ev.target.dataset.rp; if (p) { r.photos = r.photos.filter(x => x !== p); ev.target.parentNode.remove(); } };
+  $('#pf').onchange = async ev => { for (const f of ev.target.files) try { const u = await S.shrink(f), k = S.uid(); fresh.push([k, u]); r.photos.push(k); $('#th').insertAdjacentHTML('beforeend', `<figure><img src="${u}" alt="追加する写真"><button type="button" data-rp="${k}">外す</button></figure>`); } catch (x) { toast(x.message); } ev.target.value = ''; };
+  $('#rf').onsubmit = async ev => {
+    ev.preventDefault(); const d = new FormData(ev.target); for (const k of ['fish', 'date', 'shop', 'origin', 'farm', 'frozen', 'qty', 'size', 'form', 'process', 'cook', 'memo']) r[k] = (d.get(k) || '').trim();
+    for (const k of ['weight', 'price', 'taste', 'fat', 'texture', 'aroma']) r[k] = d.get(k) ? +d.get(k) : ''; r.ate = !!d.get('ate'); r.taxEx = !!d.get('taxEx'); r.again = !!d.get('again'); if (!r.weight) r.unit = '';
+    const f = A.findFish(G.fish, r.fish); if (f) r.fish = f.name; else if (!confirm(`「${r.fish}」は図鑑にありません。このまま記録しますか？（後で図鑑に登録できます）`)) return;
+    for (const [k, u] of fresh) if (r.photos.includes(k)) await S.put('photos', u, k); await saveRec(r); await loadUser(); compute(); toast('保存しました'); location.hash = '#/log';
+  };
+  if ($('#rd')) $('#rd').onclick = async () => { if (!confirm('この記録を削除しますか？元に戻せません。')) return; await S.del('records', r.id); for (const p of r.photos) if (!G.recs.some(x => x.id !== r.id && x.photos?.includes(p))) await S.del('photos', p); await loadUser(); compute(); location.hash = '#/log'; };
+}
+
+// ---------- 売渡伝票の取り込み ----------
+// 伝票は手書きのため端末内の文字認識では正しく読めない（実物で確認済み）。写真を見ながら伝票と同じ並びで入力し、合計で照合する。
+const ASK = '添付した売渡伝票（手書き）を読み取り、1品を1行で次の形だけを出力してください。説明や表の罫線は不要です。\n年-月-日 産地 品名 数量 単価 金額\n例：2026-12-12 和歌山 タイ 1.12 1000 1120\n「〃」は上の行と同じ産地に置き換え、数量×単価＝金額になるか検算し、合わない行や読めない字には行末に「?」を付けてください。';
+function scan() {
+  const photos = [], blank = o => ({ origin: o || '', name: '', kg: '', unit: '', price: '', farm: '' }); let rows = Array.from({ length: 6 }, () => blank()), date = iso(jst());
+  main.innerHTML = `<h1 class="pg">売渡伝票を登録</h1><section><label class="btn wide">伝票を撮影・選択<input type="file" id="sf" accept="image/*" multiple hidden></label><div id="sp"></div>
+  <details><summary>文字を貼り付けて自動入力する</summary><p class="src">手書きの伝票は、iPhoneの写真アプリで文字を長押ししてコピーするか、Claudeアプリに伝票の写真と下の指示文を送ると文字にできます。その結果をここに貼ってください。Claudeアプリを使う場合、写真はClaudeに送信されます。</p><button class="btn sub wide" id="sq">Claude用の指示文をコピー</button><textarea id="st" rows="6" placeholder="例：和歌山 タイ 1.12 1000 1120"></textarea><button class="btn sub wide" id="sg">この文字で入力表を埋める</button></details></section>
+  <section><div class="fg"><label>伝票の日付<input id="sd" type="date" value="${date}"></label><label>店舗<input id="sh" value="${esc(G.set.shop)}"></label></div><div id="sr"></div><button class="lk" id="sn1">行を追加</button><div id="sum"></div><label class="ck"><input type="checkbox" id="tx" checked>単価と金額は税抜（軽減税率8%）</label><label class="ck"><input type="checkbox" id="sa">すべて「食べた」として図鑑にも登録</label><button class="btn wide" id="ss">購入履歴に登録</button><p class="src">写真は端末の中だけに保存します。</p></section>${fishList()}`;
+  const used = r => r.name.trim() || r.kg || r.unit || r.price, res = r => A.resolveName(r.name, G.fish, G.learned);
+  const calc = r => { const v = +r.kg * +r.unit; return v ? Math.round(v) : 0; }, bad = r => used(r) && calc(r) && +r.price && Math.abs(calc(r) - +r.price) > Math.max(2, calc(r) * .003);
+  const two = n => (G.ev[n]?.all || []).filter(x => !x.approx && x.it.kind === 4 && x.it.type).length > 1;
+  const hint = r => { if (!r.name.trim()) return ''; const x = res(r); return x.fish ? `→ ${esc(x.fish)}${x.part ? `（${esc(x.part)}）` : ''}${two(x.fish) ? `　<select data-k="farm" aria-label="天然・養殖">${[['', '天然か養殖か不明（相場と比べない）'], ['天然', '天然'], ['養殖', '養殖']].map(o => `<option value="${o[0]}" ${o[0] === r.farm ? 'selected' : ''}>${o[1]}</option>`).join('')}</select>` : ''}` : '図鑑に該当なし。名前を確認'; };
+  const status = () => {
+    $$('#sr .sl').forEach((e, i) => { const r = rows[i]; $('.hn', e).innerHTML = bad(r) ? `<b class="ng">数量×単価は${calc(r).toLocaleString()}円。伝票を確認</b>` : hint(r); e.classList.toggle('chk', !!(bad(r) || (r.name.trim() && !res(r).fish))); });
+    const s = rows.reduce((a, r) => a + (+r.price || 0), 0), t = $('#tx').checked, tax = Math.floor(s * .08); $('#sum').innerHTML = s ? `<table class="pt"><tr><th>商品代計</th><td>${yen(s)}</td></tr>${t ? `<tr><th>消費税 8%</th><td>${yen(tax)}</td></tr><tr><th>合計</th><td><b>${yen(s + tax)}</b></td></tr>` : ''}</table><p class="src">伝票の合計と一致するか確認してください（同じ日の伝票が2枚なら続けて入力）。</p>` : '';
+  };
+  const show = () => { $('#sr').innerHTML = `<div class="sh"><span>産地</span><span>品名</span><span>数量kg</span><span>単価</span><span>金額</span></div>${rows.map((r, i) => `<div class="sl" data-r="${i}"><input data-k="origin" aria-label="産地" value="${esc(r.origin)}"><input data-k="name" aria-label="品名" value="${esc(r.name)}"><input data-k="kg" aria-label="数量kg" inputmode="decimal" value="${esc(r.kg)}"><input data-k="unit" aria-label="単価" inputmode="numeric" value="${esc(r.unit)}"><input data-k="price" aria-label="金額" inputmode="numeric" value="${esc(r.price)}"><p class="hn"></p></div>`).join('')}`; status(); };
+  show();
+  $('#sf').onchange = async ev => { for (const f of ev.target.files) try { const u = await S.shrink(f, 1600); photos.push(u); $('#sp').insertAdjacentHTML('beforeend', `<img class="slip" src="${u}" alt="伝票${photos.length}">`); } catch (x) { toast(x.message); } ev.target.value = ''; };
+  $('#sq').onclick = async () => { try { await navigator.clipboard.writeText(ASK); toast('指示文をコピーしました'); } catch { $('#st').value = ASK; toast('コピーできないため欄に表示しました'); } };
+  $('#sg').onclick = () => { const l = A.parseText($('#st').value, G.fish, iso(jst()), G.learned); if (!l.length) return toast('品目を見つけられませんでした'); date = l[0].date; $('#sd').value = date; rows = [...rows.filter(used), ...l.map(r => ({ origin: r.origin, name: r.name || r.fish, kg: r.weight ? r.weight / 1000 : '', unit: r.unit, price: r.price, farm: r.farm }))]; show(); toast(`${l.length}行を入力しました。伝票と見比べてください`); };
+  $('#sn1').onclick = () => { rows.push(blank(rows.at(-1)?.origin)); show(); }; $('#tx').onchange = status;
+  $('#sr').oninput = ev => {
+    const k = ev.target.dataset.k; if (!k) return; const e = ev.target.closest('.sl'), r = rows[+e.dataset.r]; r[k] = ev.target.value.normalize('NFKC').replace(['origin', 'name', 'farm'].includes(k) ? /$^/ : /[^\d.]/g, '');
+    if (k === 'origin' && /^[〃″"'々]+$/.test(r.origin)) { r.origin = rows[+e.dataset.r - 1]?.origin || ''; ev.target.value = r.origin; }
+    if ((k === 'kg' || k === 'unit') && calc(r)) { r.price = calc(r); $('[data-k=price]', e).value = r.price; } status();
+  };
+  $('#ss').onclick = async ev => {
+    const l = rows.filter(used), d = $('#sd').value; if (!l.length) return toast('品目を入力してください'); if (!d) return toast('日付を入れてください'); if (l.some(r => !r.name.trim())) return toast('品名のない行があります');
+    if (l.some(bad) && !confirm('数量×単価と金額が合わない行があります。このまま登録しますか？')) return; const un = l.filter(r => !res(r).fish); if (un.length && !confirm(`図鑑にない品名があります：${un.map(r => r.name).join('、')}。このまま登録しますか？`)) return;
+    ev.target.disabled = true; const ids = []; let n = 0, dup = 0; const ate = $('#sa').checked, shop = $('#sh').value.trim(), taxEx = $('#tx').checked;
+    for (const r of l) {
+      const x = res(r), fish = x.fish || r.name.trim(), price = +r.price || '', weight = r.kg ? Math.round(+r.kg * 1000) : '';
+      if (G.recs.some(q => q.fish === fish && q.date === d && (q.price || '') === price && (q.weight || '') === weight)) { dup++; continue; }
+      if (!ids.length) for (const u of photos) { const k = S.uid(); await S.put('photos', u, k); ids.push(k); }
+      const og = G.fish.flatMap(f => f.origins).find(o => r.origin && o.startsWith(r.origin)) || r.origin;
+      await saveRec({ fish, date: d, shop, origin: og, farm: r.farm, weight, price, taxEx, form: x.part || '', ate, photos: [...ids], src: r.name }); n++;
+    }
+    await loadUser(); compute(); toast(`${n}件を登録しました${dup ? `（登録済みの${dup}件は除外）` : ''}`); location.hash = '#/log';
+  };
+}
+// ---------- 注文リスト ----------
+const TAIL = 'その他、今週特においしい魚や、普段より安くなっている高級魚、珍しい魚介類があれば教えてください。';
+function orderPage() {
+  const F = [['qty', '数量', '例：1尾'], ['weight', '重量', '例：1kg'], ['size', 'サイズ', '例：2kg'], ['origin', '産地', '例：長崎県'], ['price', '予算', '例：3,000円'], ['process', '処理', '例：三枚おろし、アラも']];
+  main.innerHTML = `<h1 class="pg">注文リスト</h1>${G.order.length ? G.order.map((o, i) => `<section class="od" data-o="${i}"><h2>${esc(o.fish)}<button class="lk" data-od="${i}">外す</button></h2>${(e => e ? `<p class="src">${e.it ? `卸売 ${yen(e.it.last.v)}/kg（${md(e.it.last.date)}）` : '市場価格：データなし'}　${A.STATE[e.se.st]}</p>` : '')(G.ev[o.fish])}<div class="fg">${F.map(([k, l, p]) => `<label>${l}<input data-f="${k}" value="${esc(o[k])}" placeholder="${p}"></label>`).join('')}<label>購入形態<select data-f="form"><option value="">おまかせ</option>${FORMS.map(v => `<option ${o.form === v ? 'selected' : ''}>${v}</option>`).join('')}</select></label><label>受取予定日<input data-f="date" type="date" value="${o.date || ''}"></label><label class="full">その他の希望<input data-f="memo" value="${esc(o.memo)}" placeholder="例：脂の乗った良いものがあればお願いします。"></label></div></section>`).join('') : '<p class="nodata">まだありません。ホームや魚の画面で「注文候補に追加」を押してください。</p>'}
+  <div class="acts"><input id="on" list="fl" placeholder="魚の名前を直接入力"><button class="btn sub" id="oa">追加</button></div>${fishList()}
+  ${G.order.length ? `<section><h2>${esc(G.set.shop)}へのLINE文</h2><textarea id="ot" rows="16"></textarea><div class="acts"><button class="btn" id="oc">文章をコピー</button><button class="btn sub" id="os">共有（LINEを選ぶ）</button></div><p class="src">自動では送信しません。共有先で内容を確認してから送ってください。</p><button class="lk" id="ox">注文リストを空にする</button></section>` : ''}`;
+  const gen = () => { if ($('#ot')) $('#ot').value = A.lineText(G.order, TAIL); }; gen();
+  $$('.od').forEach(s => s.oninput = ev => { const k = ev.target.dataset.f; if (k) { G.order[+s.dataset.o][k] = ev.target.value; saveOrder(); gen(); } });
+}
+function addOrder(n) { if (G.order.some(o => o.fish === n)) return toast(`${n}は追加済みです`); G.order.push({ fish: n }); saveOrder(); toast(`${n}を注文候補に追加しました`); }
+
+// ---------- 設定 ----------
+async function settings() {
+  const s = G.set, W = { season: '旬・食味', price: 'お買い得度', rare: '希少性', supply: '入荷状況', origin: '産地・品質' }, NN = { report: '木曜の週間レポート', luxury: '高級魚の大幅な値下がり', fav: 'お気に入りが旬', ending: '旬の終了が近い', rare: '珍しい魚の入荷', untried: '未経験の魚が最盛期', target: '希望価格を下回った' }, reps = (await S.all('reports')).sort((a, b) => b.id.localeCompare(a.id));
+  main.innerHTML = `<h1 class="pg">設定</h1><section><h2>データの状態</h2><dl class="kv"><dt>最新の取引日</dt><dd>${md(G.mk.latest)}</dd><dt>公式日報</dt><dd>${G.mk.first.replace(/-/g, '/')}から${G.mk.marketDays}開場日分・${G.mk.items.length}品目</dd><dt>最終確認</dt><dd>${esc(G.st?.checkedAt?.slice(0, 16).replace('T', ' ') || '不明')}</dd><dt>図鑑</dt><dd>${G.fish.length}種</dd></dl>${G.st?.errors?.length ? `<ul class="caut">${G.st.errors.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}<button class="btn" id="upd">最新データに更新</button></section>
+  <section><h2>週間レポート</h2><p class="src">木曜に指定時刻を過ぎてアプリを開いたとき、その時点の内容を保存します。市場データの確認は曜日を問わず行います。</p><div class="fg two">${s.times.map((t, i) => `<label>${i + 1}回目<input type="time" data-t="${i}" value="${t}"></label>`).join('')}</div>${reps.length ? `<ul class="recs">${reps.map(r => `<li><a href="#/report/${r.id}"><b>${esc(r.title)}</b><span>${esc(r.sub)}</span></a></li>`).join('')}</ul>` : '<p class="nodata">保存されたレポートはまだありません</p>'}<button class="btn sub" id="rs">今の内容を保存する</button></section>
+  <section><h2>お知らせ</h2>${Object.entries(NN).map(([k, v]) => `<label class="ck"><input type="checkbox" data-n="${k}" ${s.notify[k] ? 'checked' : ''}>${v}</label>`).join('')}<p class="src">ホーム画面の上部に表示します。アプリを閉じている間に届く通知には未対応です。</p></section>
+  <section><h2>評価の配点</h2><div class="fg">${Object.entries(W).map(([k, v]) => `<label>${v}<input type="number" min="0" max="100" data-w="${k}" value="${s.w[k]}"></label>`).join('')}<label>過去の同時期を重視する割合（%）<input type="number" min="0" max="100" data-pw value="${s.pastWeight}"></label><label>割安・割高の判定に使う価格<select data-sm><option value="5" ${s.smooth === 5 ? 'selected' : ''}>直近5回の中央値</option><option value="1" ${s.smooth === 1 ? 'selected' : ''}>最新の取引日だけ</option></select></label></div><button class="lk" id="wr">初期値に戻す</button></section>
+  <section><h2>店舗名</h2><input id="sn" value="${esc(s.shop)}"></section>
+  <section><h2>データ管理</h2><p class="src">記録・写真・設定はこの端末の中だけに保存しています。機種変更や故障に備え、定期的にバックアップしてください。</p><div class="acts col"><button class="btn" id="bk">バックアップを書き出す</button><button class="btn sub" id="bi">バックアップから復元</button><button class="btn sub" id="ce">記録をCSVで書き出す</button><button class="btn sub" id="csvin">CSVから一括登録</button></div></section>
+  <section><h2>出典と利用条件</h2><ul class="srcs"><li><a target="_blank" rel="noopener" href="https://www.shijou.city.osaka.jp/sikyomap/sikyo/">大阪市中央卸売市場 市況情報</a>：本場の日報・月報を加工して作成。大阪市の<a target="_blank" rel="noopener" href="https://www.city.osaka.lg.jp/main/site_policy/0000000160.html">掲載データの利用条件</a>に従い出典を表示。東部市場・豊洲市場のデータは使っていません。</li><li>卸売予定数量：<a target="_blank" rel="noopener" href="https://www.daisui.co.jp/about/market-info/">株式会社大水</a>の公表PDF。</li><li>旬・食味・産地・料理：${SRC}。</li><li>学名：<a target="_blank" rel="noopener" href="https://www.wikidata.org/">Wikidata</a>（CC0）と<a target="_blank" rel="noopener" href="https://www.gbif.org/">GBIF</a>で照合（${esc(G.phAt || '')}）。</li><li>写真：Wikimedia Commons。作者とライセンスは各魚の画面に表示。</li><li>GD Freak!：公式データの二次加工のため、公式を直接使い、データは取り込んでいません。</li><li>ぼうずコンニャクの市場魚貝類図鑑：自動取得を断っているため、内容は転載せず検索リンクのみ。</li></ul></section>`;
+}
+const file = (name, data, type) => { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
+const pick = acc => new Promise(ok => { const i = Object.assign(document.createElement('input'), { type: 'file', accept: acc }); i.onchange = () => ok(i.files[0]); i.click(); });
+async function importCsv(f) {
+  try {
+    const { ok, bad } = S.fromCsv(await f.text()); if (!ok.length) return toast('登録できる行がありません');
+    for (const o of ok) { const x = A.findFish(G.fish, o.fish); if (x) o.fish = x.name; }
+    const ky = r => [r.fish, r.date, r.price || '', r.weight || ''].join('|'), have = new Set(G.recs.map(ky)), nw = ok.filter(o => !have.has(ky(o)) && have.add(ky(o)));
+    if (!confirm(`${nw.length}件を登録します。${ok.length - nw.length ? `重複${ok.length - nw.length}件は除外。` : ''}${bad.length ? `読み取れない行：${bad.slice(0, 8).join('、')}行目。` : ''}よろしいですか？`)) return;
+    for (const o of nw) await saveRec({ photos: [], ...o }); await loadUser(); compute(); route(); toast(`${nw.length}件を登録しました`);
+  } catch (x) { toast(x.message); }
+}
+const reportOf = () => { const p = e => ({ n: e.f.name, v: e.it?.last.v ?? null, dev: e.cmp ? Math.round(e.cmp.dev) : null, s: e.score }), R = G.R; return { latest: G.mk.latest, A: R.A.map(p), B: R.B.map(x => ({ n: x.e.f.name + x.it.type, v: x.it.last.v, dev: Math.round(x.c.dev) })), C: R.C.map(p), D: R.D.map(x => ({ n: x.e.f.name, w: x.w.join('、') })), F: R.F.map(e => ({ n: e.f.name, left: e.se.left })), verdict: verdict() }; };
+async function saveReport(slot) { const d = jst(), id = iso(d) + '-' + slot, r = { id, title: `${d.getMonth() + 1}月${d.getDate()}日（${WD[d.getDay()]}）${slot === 'm' ? '手動保存' : G.set.times[slot] + '版'}`, sub: `取引日 ${md(G.mk.latest)}・${verdict().w}`, ...reportOf() }; await S.put('reports', r); return r; }
+async function autoReport() {
+  const d = jst(); if (d.getDay() !== 4) return; const hm = d.toTimeString().slice(0, 5);
+  for (let i = G.set.times.length - 1; i >= 0; i--) if (hm >= G.set.times[i]) { if (!await S.get('reports', iso(d) + '-' + i)) { await saveReport(i); if (G.set.notify.report) toast('今週のレポートを保存しました'); } break; }
+}
+async function reportPage(id) {
+  const r = await S.get('reports', id); if (!r) return main.innerHTML = '<p class="nodata">レポートが見つかりません</p>';
+  const t = (h, l, f) => `<section><h2>${h}</h2>${l.length ? `<ol>${l.map(x => `<li>${f(x)}</li>`).join('')}</ol>` : '<p class="nodata">該当なし</p>'}</section>`, f = x => `<b>${esc(x.n)}</b> ${x.v == null ? '価格データなし' : yen(x.v) + '/kg'}${x.dev == null ? '' : `（基準比${x.dev > 0 ? '+' : ''}${x.dev}%）`}`;
+  main.innerHTML = `<h1 class="pg">${esc(r.title)}</h1><p>${esc(r.sub)}。${esc(r.verdict.t)}</p>${t('絶対に食べたい', r.A, f)}${t('お買い得', r.B, f)}${t('今食べるべき', r.C, f)}${t('見送り候補', r.D, x => `<b>${esc(x.n)}</b> ${esc(x.w)}`)}${t('旬の終了が近い', r.F, x => `<b>${esc(x.n)}</b> 残り約${x.left}日`)}<p class="src">保存時点の内容です。現在の相場ではありません。</p>`;
+}
+function newFish(n) {
+  main.innerHTML = `<h1 class="pg">図鑑に登録</h1>${ext(n)}<form id="nf" class="fg"><label>名前<input name="name" required value="${esc(n)}"></label><label>別名（読点区切り）<input name="alias"></label><label>学名<input name="sci"></label><label>分類<select name="cat">${Object.entries(A.CATS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>${[['s', '旬の始まり'], ['p1', '最盛期の始め'], ['p2', '最盛期の終わり'], ['e', '旬の終わり']].map(([k, l]) => `<label>${l}<select name="${k}"><option value="">不明</option>${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}">${i + 1}月</option>`).join('')}</select></label>`).join('')}<label class="full">産地（読点区切り）<input name="origins"></label><label class="full">特徴・食べ方・調べた出典<textarea name="note" rows="4"></textarea></label><button class="btn full">登録する</button></form>`;
+  $('#nf').onsubmit = async ev => {
+    ev.preventDefault(); const d = Object.fromEntries(new FormData(ev.target)), sp = s => s.split(/[、,]/).map(x => x.trim()).filter(Boolean), dup = A.findFish(G.fish, d.name); if (dup) return toast(`「${dup.name}」として登録済みです`);
+    const w = [d.s, d.p1, d.p2, d.e].map(Number); G.custom.push({ name: d.name.trim(), alias: sp(d.alias), sci: d.sci, cat: d.cat, origins: sp(d.origins), note: d.note, win: w.every(Boolean) ? [{ s: w[0], p1: w[1], p2: w[2], e: w[3] }] : [] });
+    await S.setKv('custom', G.custom); compute(); toast('登録しました'); location.hash = link(d.name.trim());
+  };
+}
+
+// ---------- 更新・画面遷移 ----------
+async function refresh(btn) {
+  const old = G.mk.latest, at = G.mk.fetchedAt; if (btn) { btn.disabled = true; btn.textContent = '確認中…'; } let msg = '';
+  try {
+    if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) { const r = await fetch('api/update', { method: 'POST' }).catch(() => null); if (r && !r.ok) msg = '公式サイトからの取得に失敗しました。保存済みのデータを表示します'; }
+    if (!(await fetch('data/status.json?live=' + Date.now(), { cache: 'no-store' })).ok) throw 0; // 圏外で保存分を「最新」と表示しない
+    await loadData(); for (const k in SC) delete SC[k]; compute(); route(); toast(msg || (G.mk.latest !== old ? `${md(G.mk.latest)}のデータに更新しました` : G.mk.fetchedAt !== at ? '新しいデータを反映しました' : `最新です（取引日 ${md(old)}）`));
+  } catch { toast('更新できませんでした。通信状態を確認してください'); if (btn) { btn.disabled = false; btn.textContent = '最新データに更新'; } }
+}
+async function route() {
+  const [p, a] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent), pg = p || 'home';
+  await ({ home, market, cal: calendar, log: logPage, order: orderPage, settings, scan, fish: () => detail(a), item: () => itemPage(a), record: () => recForm(a, route.preset), report: () => reportPage(a), new: () => newFish(a || '') }[pg] || home)(); route.preset = null;
+  $$('#tabs a').forEach(t => t.classList.toggle('on', t.dataset.p === ({ fish: 'market', item: 'market', new: 'market', record: 'log', scan: 'log' }[pg] || pg))); $('#back').hidden = ['home', 'market', 'cal', 'log', 'order'].includes(pg);
+}
+addEventListener('hashchange', async () => { results.n = 40; await route(); scrollTo(0, 0); });
+document.addEventListener('click', async ev => {
+  const t = ev.target.closest('button,a'); if (!t) return; const d = t.dataset;
+  if (d.add) addOrder(d.add); else if (d.rec) { route.preset = d.rec; location.hash = '#/record/new'; } else if (d.new) location.hash = '#/new/' + encodeURIComponent(d.new); else if (d.j) { const e = $('#' + d.j); e.open = true; e.scrollIntoView(); }
+  else if (d.m) { C.m = +d.m; calendar(); } else if (d.od) { G.order.splice(+d.od, 1); saveOrder(); orderPage(); }
+  else if (d.delc) { if (confirm(`${d.delc}を図鑑から削除しますか？購入・食事の記録は残ります。`)) { G.custom = G.custom.filter(c => c.name !== d.delc); await S.setKv('custom', G.custom); compute(); location.hash = '#/market'; } }
+  else switch (t.id) {
+    case 'upd': refresh(t); break; case 'back': history.length > 1 ? history.back() : location.hash = '#/home'; break; case 'more': results.n += 60; results(); break;
+    case 'fav': { const n = decodeURIComponent(location.hash.split('/')[2]); if (G.fav[n]) delete G.fav[n]; else G.fav[n] = {}; await S.setKv('fav', G.fav); route(); break; }
+    case 'oa': { const v = $('#on').value.trim(); if (v) { const f = A.findFish(G.fish, v); addOrder(f ? f.name : v); orderPage(); } break; }
+    case 'oc': try { await navigator.clipboard.writeText($('#ot').value); } catch { $('#ot').select(); document.execCommand('copy'); } toast('コピーしました'); break;
+    case 'os': if (navigator.share) navigator.share({ text: $('#ot').value }).catch(() => { }); else open('https://line.me/R/share?text=' + encodeURIComponent($('#ot').value), '_blank', 'noopener'); break;
+    case 'ox': if (confirm('注文リストを空にしますか？')) { G.order = []; saveOrder(); orderPage(); } break;
+    case 'rs': await saveReport('m'); toast('保存しました'); settings(); break; case 'wr': G.set.w = { ...A.DEFAULTS.w }; G.set.pastWeight = A.DEFAULTS.pastWeight; await saveSet(); settings(); break;
+    case 'bk': file(`gyokai-backup-${iso(jst())}.json`, JSON.stringify(await S.backup()), 'application/json'); break; case 'ce': file(`gyokai-records-${iso(jst())}.csv`, S.toCsv(G.recs), 'text/csv'); break;
+    case 'bi': { const f = await pick('.json,application/json'); if (f) try { const j = JSON.parse(await f.text()); if (!confirm(`${j.records?.length ?? 0}件の記録を復元します。同じ記録と設定は上書きされます。よろしいですか？`)) break; const n = await S.restore(j); await loadUser(); compute(); badge(); settings(); toast(`${n}件を復元しました`); } catch (x) { toast(x instanceof SyntaxError ? 'ファイルを読み取れませんでした' : x.message); } break; }
+    case 'csvin': { const f = await pick('.csv,text/csv'); if (f) importCsv(f); break; }
+  }
+});
+document.addEventListener('input', ev => { const t = ev.target; if (t.id === 'q') { Q.q = t.value; results.n = 40; results(); } else if (t.dataset.q) { Q[t.dataset.q] = t.value; results.n = 40; results(); } });
+document.addEventListener('change', async ev => {
+  const t = ev.target, d = t.dataset;
+  if (t.id === 'cc') { C.cat = t.value; calendar(); } else if (t.id === 'cu') { C.un = t.checked; calendar(); }
+  else if (t.id === 'tg') { G.fav[decodeURIComponent(location.hash.split('/')[2])].target = +t.value || null; await S.setKv('fav', G.fav); toast('希望価格を保存しました'); }
+  else if (d.n) { G.set.notify[d.n] = t.checked ? 1 : 0; saveSet(); } else if (d.w) { G.set.w[d.w] = Math.max(0, +t.value || 0); saveSet(); } else if ('sm' in d) { G.set.smooth = +t.value; saveSet(); } else if ('pw' in d) { G.set.pastWeight = Math.max(0, Math.min(100, +t.value || 0)); saveSet(); }
+  else if (d.t && t.type === 'time') { G.set.times = [...G.set.times]; G.set.times[+d.t] = t.value; saveSet(); } else if (t.id === 'sn') { G.set.shop = t.value.trim() || A.DEFAULTS.shop; saveSet(); toast('保存しました'); }
+});
+// 開き直したとき、30分以上たっていれば読み直す
+document.addEventListener('visibilitychange', async () => { if (document.hidden || !G.mk || Date.now() - G.loadedAt < 18e5) return; const o = G.mk.fetchedAt; try { await loadData(); compute(); if (G.mk.fetchedAt !== o && !/record|scan|order|new/.test(location.hash)) route(); await autoReport(); } catch { } });
+
+(async () => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
+  try { await Promise.all([loadData(), loadUser()]); compute(); badge(); await route(); await autoReport(); navigator.storage?.persist?.(); }
+  catch (x) { console.error(x); main.innerHTML = '<div class="box"><h2>データを読み込めませんでした</h2><p>通信状態を確認して、もう一度開いてください。</p><button class="btn" onclick="location.reload()">再読み込み</button></div>'; }
+})();
