@@ -405,6 +405,11 @@ $('#fc').onclick = async () => {
   if (ok) { $('#fn').hidden = false; localStorage.removeItem('fix'); } else $('#fw').textContent = 'コピーできませんでした。下の文を長押ししてコピーしてください';
 };
 $('#fx').onclick = () => $('#fd').close();
+// アプリの画面が更新されていたら読み直す。入力中の画面では消えないよう、離れるまで待つ。
+const EDITING = /record|scan|order|new/, ver = () => fetch('app.js?live=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : null).catch(() => null);
+let mine = ver(), stale = false; const renew = () => { if (stale && !EDITING.test(location.hash) && !$('#fd').open) location.reload(); };
+document.addEventListener('visibilitychange', async () => { if (document.hidden) return; const a = await mine, b = await ver(); if (!a) mine = Promise.resolve(b); else if (b && a !== b) { stale = true; renew(); } });
+addEventListener('hashchange', renew);
 // 開き直したとき、30分以上たっていれば読み直す
 document.addEventListener('visibilitychange', async () => { if (document.hidden || !G.mk || Date.now() - G.loadedAt < 18e5) return; const o = G.mk.fetchedAt; try { await loadData(); compute(); if (G.mk.fetchedAt !== o && !/record|scan|order|new/.test(location.hash)) route(); await autoReport(); } catch { } });
 
