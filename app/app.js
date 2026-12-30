@@ -20,6 +20,12 @@ async function loadData() {
 }
 // 図鑑の種類の決め方を変えたとき、登録済みの記録も合わせる
 const tidy = r => r.fish === 'マダラ' && r.form === '白子' ? (r.fish = '真鱈の白子', r.form = '', true) : r.fish === 'ニジマス' && /白鷺サーモン/.test((r.memo || '') + (r.src || '')) ? (r.fish = 'タイセイヨウサケ', true) : false;
+// 以前の版が伝票の品名を取り違えて登録した記録。伝票の品名（src）で確かめられるものだけを直し、卸売価格との比較も取り直す
+const WRONG = [[/サメ[カガ]レイ/, 'メカジキ', 'サメガレイ'], [/八丈赤ムツ/, 'ムツゴロウ', 'ハチジョウアカムツ'], [/白甘(ダイ|鯛)/, 'マダイ|アカアマダイ', 'シロアマダイ'], [/^(?!.*白甘).*甘(ダイ|鯛)/, 'マダイ', 'アカアマダイ'], [/赤ハタ/, 'マハタ', 'アカハタ']];
+async function fixNames() {
+  const done = []; for (const r of G.recs) { const w = WRONG.find(([re, from, to]) => re.test(r.src || '') && from.split('|').includes(r.fish) && G.ev[to]); if (w) { done.push(`${r.fish}→${w[2]}`); r.fish = w[2]; await saveRec(r); } }
+  if (done.length) { await loadUser(); compute(); } return done;
+}
 async function loadUser() {
   const s = await S.kv('settings', {}); G.set = { ...A.DEFAULTS, ...s, w: { ...A.DEFAULTS.w, ...s.w }, notify: { ...A.DEFAULTS.notify, ...s.notify } };
   G.recs = (await S.all('records')).sort((a, b) => b.date.localeCompare(a.date)); for (const r of G.recs) if (tidy(r) || r.ate !== true) { r.ate = true; await S.put('records', r); } /* 購入したものはすべて食べた扱い */ G.order = await S.kv('order', []); G.fav = await S.kv('fav', {}); G.custom = await S.kv('custom', []); G.learned = await S.kv('learned', {});
@@ -444,6 +450,6 @@ document.addEventListener('visibilitychange', async () => { if (document.hidden 
 
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
-  try { await Promise.all([loadData(), loadUser()]); compute(); badge(); await route(); await autoReport(); navigator.storage?.persist?.(); }
+  try { await Promise.all([loadData(), loadUser()]); compute(); const fx = await fixNames(); badge(); await route(); if (fx.length) toast(`魚の名前を直しました：${fx.join('、')}`); await autoReport(); navigator.storage?.persist?.(); }
   catch (x) { console.error(x); main.innerHTML = '<div class="box"><h2>データを読み込めませんでした</h2><p>通信状態を確認して、もう一度開いてください。</p><button class="btn" onclick="location.reload()">再読み込み</button></div>'; }
 })();
