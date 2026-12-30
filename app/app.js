@@ -374,6 +374,17 @@ document.addEventListener('change', async ev => {
   else if (d.n) { G.set.notify[d.n] = t.checked ? 1 : 0; saveSet(); } else if (d.w) { G.set.w[d.w] = Math.max(0, +t.value || 0); saveSet(); } else if ('sm' in d) { G.set.smooth = +t.value; saveSet(); } else if ('pw' in d) { G.set.pastWeight = Math.max(0, Math.min(100, +t.value || 0)); saveSet(); }
   else if (d.t && t.type === 'time') { G.set.times = [...G.set.times]; G.set.times[+d.t] = t.value; saveSet(); } else if (t.id === 'sn') { G.set.shop = t.value.trim() || A.DEFAULTS.shop; saveSet(); toast('保存しました'); }
 });
+// ---------- 修正の依頼 ----------
+// 見ていた画面の名前と依頼文をまとめてコピーする。入力途中の画面を崩さないよう、画面遷移はしない。
+const fixText = () => `魚貝旬報の修正をお願いします。\n\n【見ていた画面】${$('#fd').dataset.at}\n【変更したい内容】\n${$('#ft').value.trim()}`;
+$('#fix').onclick = () => { const at = /^#?$|home/.test(location.hash) ? 'ホーム' : $('#main h1')?.textContent.trim() || 'ホーム'; $('#fd').dataset.at = `${at}（データ ${G.mk?.latest || '不明'}）`; $('#fw').textContent = `見ていた画面：${at}`; $('#ft').value = localStorage.getItem('fix') || ''; $('#fn').hidden = true; $('#fd').showModal(); };
+$('#ft').oninput = () => { localStorage.setItem('fix', $('#ft').value); $('#fn').hidden = true; };
+$('#fc').onclick = async () => {
+  if (!$('#ft').value.trim()) { $('#ft').placeholder = '変更したい内容を書いてください'; $('#ft').focus(); return; }
+  let ok = true; try { await navigator.clipboard.writeText(fixText()); } catch { const t = $('#ft'), v = t.value; t.value = fixText(); t.select(); ok = document.execCommand('copy'); if (ok) t.value = v; }
+  if (ok) { $('#fn').hidden = false; localStorage.removeItem('fix'); } else $('#fw').textContent = 'コピーできませんでした。下の文を長押ししてコピーしてください';
+};
+$('#fx').onclick = () => $('#fd').close();
 // 開き直したとき、30分以上たっていれば読み直す
 document.addEventListener('visibilitychange', async () => { if (document.hidden || !G.mk || Date.now() - G.loadedAt < 18e5) return; const o = G.mk.fetchedAt; try { await loadData(); compute(); if (G.mk.fetchedAt !== o && !/record|scan|order|new/.test(location.hash)) route(); await autoReport(); } catch { } });
 
