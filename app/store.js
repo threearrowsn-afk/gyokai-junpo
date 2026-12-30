@@ -30,8 +30,25 @@ export async function restore(j) {
   for (const r of j.records) await put('records', r);
   for (const r of j.reports || []) await put('reports', r);
   for (const [k, v] of Object.entries(j.photos || {})) await put('photos', v, k);
-  for (const [k, v] of Object.entries(j.kv || {})) await put('kv', v, k);
+  const alb = await kv('album', []), seen = new Set(alb.map(p => p.h)); // 写真アルバムも足し込む
+  for (const [k, v] of Object.entries(j.kv || {})) await put('kv', k === 'album' ? [...alb, ...v.filter(p => !seen.has(p.h))] : v, k);
   return j.records.length;
+}
+export const hash = s => { let a = 5381, b = 52711; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = (a * 33) ^ c; b = (b * 31) ^ c; } return (a >>> 0).toString(36) + (b >>> 0).toString(36) + s.length.toString(36); };
+// 写真に記録された撮影日（Exif）。ないときは空。ファイルの日付は追加した日になることがあるため使わない
+export async function shotDate(file) {
+  try {
+    const v = new DataView(await file.slice(0, 262144).arrayBuffer()); if (v.getUint16(0) !== 0xFFD8) return '';
+    for (let o = 2; o + 4 < v.byteLength;) {
+      const m = v.getUint16(o), len = v.getUint16(o + 2); if ((m & 0xFF00) !== 0xFF00 || m === 0xFFDA) return '';
+      if (m === 0xFFE1 && v.getUint32(o + 4) === 0x45786966) {
+        const t = o + 10, le = v.getUint16(t) === 0x4949, g2 = p => v.getUint16(t + p, le), g4 = p => v.getUint32(t + p, le);
+        const find = (d, tag) => { for (let i = 0, n = g2(d); i < n; i++) if (g2(d + 2 + i * 12) === tag) return d + 2 + i * 12; return 0; }, at = e => { let s = ''; for (let i = 0, p = g4(e + 8); i < 10; i++) s += String.fromCharCode(v.getUint8(t + p + i)); return s; };
+        const d0 = g4(4), sub = find(d0, 0x8769), e = (sub && find(g4(sub + 8), 0x9003)) || find(d0, 0x0132), r = e ? at(e).match(/^((?:19|20)\d\d):(\d\d):(\d\d)$/) : null; return r ? `${r[1]}-${r[2]}-${r[3]}` : '';
+      }
+      o += 2 + len;
+    }
+  } catch { } return '';
 }
 // 写真は長辺1600pxに縮小して保存
 export function shrink(file, max = 1600) {

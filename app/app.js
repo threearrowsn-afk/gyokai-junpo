@@ -205,16 +205,83 @@ function calendar() {
 
 // ---------- 食べた魚図鑑・記録 ----------
 const recList = l => `<ul class="recs">${l.map(r => `<li><a href="#/record/${r.id}"><b>${esc(r.fish)}</b><span>${r.date.replace(/-/g, '/')}　${esc([r.origin, r.farm].filter(Boolean).join('・'))}</span><span>${r.price ? yen(r.price) : ''}${r.qty ? `／${esc(r.qty)}` : ''}${r.unit ? `（${yen(r.unit)}/kg）` : ''}${r.wholesale && r.unit ? ` 卸売の${(r.unit / r.wholesale).toFixed(2)}倍` : ''}</span>${r.taste ? `<em>${'★'.repeat(r.taste)}</em>` : ''}</a></li>`).join('')}</ul>`;
+// 全期間・年・月の切り替え。金額は税抜の記録に8%を足し、税込にそろえて合計する
+const PER = { m: 'all', y: '', ym: '' };
+const paid = r => r.price ? Math.round(r.price * (r.taxEx ? 1.08 : 1)) : 0, sumPaid = l => l.reduce((a, r) => a + paid(r), 0), kinds = l => new Set(l.map(r => r.fish)).size;
+function periodBox() {
+  const now = iso(G.today), first = G.recs.at(-1)?.date || now, last = G.recs[0]?.date > now ? G.recs[0].date : now; PER.y ||= now.slice(0, 4); PER.ym ||= now.slice(0, 7);
+  const key = PER.m === 'all' ? '' : PER.m === 'y' ? PER.y : PER.ym, l = G.recs.filter(r => r.date.startsWith(key)), n = key.length, jm = k => k.length > 4 ? `${k.slice(0, 4)}年${+k.slice(5)}月` : k ? `${k}年` : '全期間';
+  const no = l.filter(r => !r.price).length, by = {}, sub = {}; for (const r of l) { (by[r.fish] ||= []).push(r); if (PER.m !== 'm') (sub[r.date.slice(0, PER.m === 'y' ? 7 : 4)] ||= []).push(r); }
+  $('#pb').innerHTML = `<div class="seg per">${[['all', '全期間'], ['y', '年'], ['m', '月']].map(([k, v]) => `<button data-pm="${k}" class="${PER.m === k ? 'on' : ''}" aria-pressed="${PER.m === k}">${v}</button>`).join('')}</div>
+  ${key ? `<div class="pnav"><button data-ps="-1" aria-label="前へ" ${key <= first.slice(0, n) ? 'disabled' : ''}>‹</button><b>${jm(key)}</b><button data-ps="1" aria-label="次へ" ${key >= last.slice(0, n) ? 'disabled' : ''}>›</button></div>` : ''}
+  <div class="stats"><div><b>${kinds(l)}</b>種類</div><div><b>${l.length}</b>件</div><div class="yen"><b>${sumPaid(l).toLocaleString()}</b>円（税込）</div></div>
+  <p class="src">伝票どおりの金額の合計は${yen(l.reduce((a, r) => a + (+r.price || 0), 0))}です。${l.some(r => r.price && r.taxEx) ? '税抜の記録に8%を足して税込にしているため、伝票の税込額と数円ずれることがあります。' : ''}${no ? `金額のない${no}件は含みません。` : ''}</p>
+  ${Object.keys(sub).length ? `<table class="pt2"><tr><th>${PER.m === 'y' ? '月' : '年'}</th><th>種類</th><th>件数</th><th>金額（税込）</th></tr>${Object.entries(sub).sort((a, b) => b[0].localeCompare(a[0])).map(([k, v]) => `<tr><td><button class="lk" data-pk="${k}">${PER.m === 'y' ? `${+k.slice(5)}月` : `${k}年`}</button></td><td>${kinds(v)}</td><td>${v.length}</td><td>${yen(sumPaid(v))}</td></tr>`).join('')}</table>` : ''}
+  <details><summary>${jm(key)}に食べた魚（${Object.keys(by).length}種類）</summary>${l.length ? `<table class="pt2"><tr><th>魚</th><th>回数</th><th>金額（税込）</th></tr>${Object.entries(by).sort((a, b) => sumPaid(b[1]) - sumPaid(a[1])).map(([k, v]) => `<tr><td><a href="${link(k)}">${esc(k)}</a></td><td>${v.length}</td><td>${sumPaid(v) ? yen(sumPaid(v)) : '−'}</td></tr>`).join('')}</table>` : '<p class="nodata">この期間の記録はありません</p>'}</details>`;
+  $('#prs').innerHTML = `<h2>${key ? `${jm(key)}の記録` : 'すべての記録'}（${l.length}件）</h2>${l.length ? recList(l) : '<p class="nodata">まだ記録がありません</p>'}`;
+}
+function stepPeriod(d) {
+  if (PER.m === 'y') PER.y = String(+PER.y + d); else { const [y, m] = PER.ym.split('-').map(Number), x = new Date(y, m - 1 + d, 1); PER.ym = iso(x).slice(0, 7); }
+}
+// ---------- 写真アルバム ----------
+// 魚の写真だけを入れる。伝票の写真（金額や氏名が写る）は決して混ぜない。
+const album = () => S.kv('album', []), byDate = l => [...l].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+// 撮影日に買った魚。なければ直前3日以内の購入日の魚
+function haul(d) {
+  if (!d) return null; const r = G.recs.find(r => r.date <= d); if (!r || (new Date(d) - new Date(r.date)) / 864e5 > 3) return null;
+  return { date: r.date, fish: [...new Set(G.recs.filter(x => x.date === r.date).map(x => x.fish))] };
+}
+const capt = p => { const h = haul(p.date), dd = s => s.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日'); return `<b>${p.date ? dd(p.date) : '日付なし'}</b>${p.memo ? `<p>${esc(p.memo)}</p>` : ''}${h ? `<p>${h.date === p.date ? 'この日' : dd(h.date)}に買った魚：${h.fish.map(esc).join('、')}</p>` : ''}`; };
+async function albumPage() {
+  const l = byDate(await album());
+  main.innerHTML = `<h1 class="pg">魚の写真</h1><label class="btn wide fbtn">写真を追加<input type="file" id="af" accept="image/*" multiple></label><p class="src">写真を押すと大きく表示し、左右に動かして次の写真を見られます。購入金額は表示しません。写真はこの端末の中だけに保存します。</p>
+  ${l.length ? `<div class="alb">${l.map((p, i) => `<button data-av="${i}"><img src="${p.th}" loading="lazy" alt="${esc(p.date || '日付なし')}の写真"><span>${p.date ? p.date.replace(/-0?/g, '/') : '日付なし'}</span></button>`).join('')}</div>` : '<p class="nodata">まだ写真がありません。「写真を追加」を押すと、iPhoneの写真から何枚でもまとめて選べます。</p>'}`;
+  $('#af').onchange = async ev => {
+    const fs = [...ev.target.files]; if (!fs.length) return; ev.target.disabled = true; let n = 0, dup = 0, ng = 0;
+    for (const [i, f] of fs.entries()) {
+      toast(`写真を追加しています（${i + 1}／${fs.length}枚）`);
+      try {
+        const u = await S.shrink(f), h = S.hash(u), now = await album(); if (now.some(p => p.h === h)) { dup++; continue; }
+        const id = S.uid(); await S.put('photos', u, id); await S.setKv('album', [...now, { id, h, date: await S.shotDate(f), memo: '', th: await S.shrink(f, 420) }]); n++;
+      } catch { ng++; }
+    }
+    await albumPage(); toast(`${n}枚を追加しました${dup ? `（追加済みの${dup}枚は除外）` : ''}${ng ? `。${ng}枚は追加できませんでした` : ''}`);
+  };
+  $$('[data-av]').forEach(b => b.onclick = () => viewer(l, +b.dataset.av));
+}
+function viewer(l, at) {
+  const d = document.createElement('dialog'); d.className = 'vw'; d.setAttribute('aria-label', '写真');
+  d.innerHTML = `<div class="vt"><button data-x>閉じる</button><span></span><a>日付・説明を直す</a></div><div class="vs">${l.map(p => `<figure><img src="${p.th}" alt="魚の写真"><figcaption>${capt(p)}</figcaption></figure>`).join('')}</div>`;
+  document.body.append(d); d.showModal(); const s = $('.vs', d), full = new Set();
+  const go = () => {
+    const i = Math.max(0, Math.min(l.length - 1, Math.round(s.scrollLeft / s.clientWidth))); $('.vt span', d).textContent = `${i + 1}／${l.length}`; $('.vt a', d).href = '#/photo/' + l[i].id;
+    for (const k of [i, i + 1, i - 1]) if (l[k] && !full.has(k)) { full.add(k); S.get('photos', l[k].id).then(u => { if (u) $$('img', s)[k].src = u; }); }
+  };
+  s.scrollLeft = at * s.clientWidth; go(); s.onscroll = go; d.onclose = () => d.remove(); $('[data-x]', d).onclick = () => d.close(); $('.vt a', d).onclick = () => d.close();
+  d.onkeydown = ev => { const k = { ArrowRight: 1, ArrowLeft: -1 }[ev.key]; if (k) { ev.preventDefault(); s.scrollBy({ left: k * s.clientWidth, behavior: 'smooth' }); } };
+}
+async function photoForm(id) {
+  const p = (await album()).find(x => x.id === id); if (!p) return main.innerHTML = '<p class="nodata">写真が見つかりません</p>';
+  main.innerHTML = `<h1 class="pg">写真の日付・説明</h1><img class="slip" src="${p.th}" alt="魚の写真"><form id="af2" class="fg"><label class="full">撮影日<input type="date" name="date" value="${esc(p.date)}"></label><label class="full">説明（友人に見せる画面に出ます）<textarea name="memo" rows="3">${esc(p.memo)}</textarea></label><button class="btn full">保存する</button><button type="button" class="btn sub full" id="ad">この写真をアルバムから削除</button></form><p class="src">削除しても、iPhoneの写真アプリの写真は消えません。</p>`;
+  $('#af2').onsubmit = async ev => { ev.preventDefault(); const f = new FormData(ev.target); await S.setKv('album', (await album()).map(x => x.id === id ? { ...x, date: f.get('date'), memo: f.get('memo').trim() } : x)); toast('保存しました'); location.hash = '#/album'; };
+  $('#ad').onclick = async () => { if (!confirm('この写真をアルバムから削除しますか？iPhoneの写真アプリの写真は残ります。')) return; await S.setKv('album', (await album()).filter(x => x.id !== id)); await S.del('photos', id); location.hash = '#/album'; };
+}
 function logPage() {
-  const ate = G.recs.filter(r => r.ate), set = l => new Set(l.map(r => r.fish)), y = String(G.today.getFullYear()), ym = iso(G.today).slice(0, 7), S1 = set(ate), tgt = G.fish.filter(f => !A.banned(f));
+  const ate = G.recs.filter(r => r.ate), set = l => new Set(l.map(r => r.fish)), S1 = set(ate), tgt = G.fish.filter(f => !A.banned(f));
   const best = [...ate].filter(r => r.taste).sort((a, b) => b.taste - a.taste || (b.fat || 0) - (a.fat || 0)).slice(0, 5), val = G.recs.filter(r => r.unit && r.wholesale).sort((a, b) => a.unit / a.wholesale - b.unit / b.wholesale).slice(0, 5), ag = [...set(ate.filter(r => r.again))];
-  main.innerHTML = `<h1 class="pg">食べた魚図鑑</h1><div class="stats"><div><b>${S1.size}</b>累計の種類</div><div><b>${set(ate.filter(r => r.date.startsWith(y))).size}</b>今年</div><div><b>${set(ate.filter(r => r.date.startsWith(ym))).size}</b>今月</div></div>
+  main.innerHTML = `<h1 class="pg">食べた魚図鑑</h1><section id="pb"></section>
   ${(n => n ? `<section><h2>重なっている記録があります</h2><p>${n}件が二重に入っています。整理すると、記録は${G.recs.length - n}件になります。</p><button class="btn wide" id="dd">重なりを整理する</button></section>` : '')(extras().length)}
-  <div class="acts col"><a class="btn" href="#/scan">売渡伝票から登録</a><a class="btn sub" href="#/record/new">1件ずつ登録</a><button class="btn sub" id="csvin">CSVで一括登録</button></div>
-  <section><h2>分類別の達成率</h2><div class="parts">${Object.entries(A.CATS).map(([k, v]) => { const t = tgt.filter(f => f.cat === k), n = t.filter(f => S1.has(f.name)).length; return `<div><span>${v}</span><i><u style="width:${n / t.length * 100}%"></u></i><b>${n}/${t.length}</b></div>`; }).join('')}</div></section>
+  <div class="acts col"><a class="btn navy" href="#/album">魚の写真を見る・追加する</a><a class="btn" href="#/scan">売渡伝票から登録</a><a class="btn sub" href="#/record/new">1件ずつ登録</a><button class="btn sub" id="csvin">CSVで一括登録</button></div>
+  <section><h2>分類別の達成率（全期間）</h2><div class="parts">${Object.entries(A.CATS).map(([k, v]) => { const t = tgt.filter(f => f.cat === k), n = t.filter(f => S1.has(f.name)).length; return `<div><span>${v}</span><i><u style="width:${n / t.length * 100}%"></u></i><b>${n}/${t.length}</b></div>`; }).join('')}</div></section>
   ${best.length ? `<section><h2>最もおいしかった</h2>${recList(best)}</section>` : ''}${val.length ? `<section><h2>最もお買い得だった</h2><p class="src">購入単価÷同時期の卸売価格が低い順</p>${recList(val)}</section>` : ''}${ag.length ? `<section><h2>もう一度食べたい</h2>${chips(ag.map(n => G.ev[n]).filter(Boolean))}</section>` : ''}
   <section><h2>図鑑</h2><div class="dex">${tgt.map(f => `<a href="${link(f.name)}" class="${S1.has(f.name) ? 'got' : ''}">${S1.has(f.name) ? pic(f) : '<div class="noimg">？</div>'}<span>${esc(f.name)}</span></a>`).join('')}</div></section>
-  <section><h2>すべての記録（${G.recs.length}件）</h2>${G.recs.length ? recList(G.recs) : '<p class="nodata">まだ記録がありません</p>'}</section>`;
+  <section id="prs"></section>`;
+  periodBox();
+  $('#pb').onclick = ev => {
+    const d = ev.target.closest('button')?.dataset; if (!d) return;
+    if (d.pm) PER.m = d.pm; else if (d.ps) stepPeriod(+d.ps); else if (d.pk) { if (d.pk.length > 4) { PER.m = 'm'; PER.ym = d.pk; } else { PER.m = 'y'; PER.y = d.pk; } } else return;
+    const op = $('#pb details').open; periodBox(); $('#pb details').open = op;
+  };
 }
 // 購入日（なければ直前7日以内の取引日）の卸売代表値
 async function wholesale(name, date, farm) {
@@ -397,8 +464,8 @@ async function refresh(btn) {
 }
 async function route() {
   const [p, a] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent), pg = p || 'home';
-  await ({ home, market, cal: calendar, log: logPage, order: orderPage, settings, scan, fish: () => detail(a), item: () => itemPage(a), record: () => recForm(a, route.preset), report: () => reportPage(a), new: () => newFish(a || '') }[pg] || home)(); route.preset = null;
-  $$('#tabs a').forEach(t => t.classList.toggle('on', t.dataset.p === ({ fish: 'market', item: 'market', new: 'market', record: 'log', scan: 'log' }[pg] || pg))); $('#back').hidden = ['home', 'market', 'cal', 'log', 'order'].includes(pg);
+  await ({ home, market, cal: calendar, log: logPage, order: orderPage, settings, scan, album: albumPage, photo: () => photoForm(a), fish: () => detail(a), item: () => itemPage(a), record: () => recForm(a, route.preset), report: () => reportPage(a), new: () => newFish(a || '') }[pg] || home)(); route.preset = null;
+  $$('#tabs a').forEach(t => t.classList.toggle('on', t.dataset.p === ({ fish: 'market', item: 'market', new: 'market', record: 'log', scan: 'log', album: 'log', photo: 'log' }[pg] || pg))); $('#back').hidden = ['home', 'market', 'cal', 'log', 'order'].includes(pg);
 }
 addEventListener('hashchange', async () => { results.n = 40; await route(); scrollTo(0, 0); });
 document.addEventListener('click', async ev => {
@@ -441,12 +508,12 @@ $('#fc').onclick = async () => {
 $('#fx').onclick = () => $('#fd').close();
 // アプリの画面が更新されていたら読み直す。入力中の画面では消えないよう、離れるまで待つ。
 let dirty = false; addEventListener('input', () => { dirty = true; }, true); addEventListener('hashchange', () => { dirty = false; }); // 入力の途中では読み込み直さない
-const EDITING = /record|scan|order|new/, ver = () => fetch('app.js?live=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : null).catch(() => null);
+const EDITING = /record|scan|order|new|album|photo/, ver = () => fetch('app.js?live=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : null).catch(() => null);
 let mine = ver(), stale = false; const renew = () => { if (stale && !(dirty && EDITING.test(location.hash)) && !$('#fd').open) location.reload(); };
 document.addEventListener('visibilitychange', async () => { if (document.hidden) return; const a = await mine, b = await ver(); if (!a) mine = Promise.resolve(b); else if (b && a !== b) { stale = true; renew(); } });
 addEventListener('hashchange', renew);
 // 開き直したとき、30分以上たっていれば読み直す
-document.addEventListener('visibilitychange', async () => { if (document.hidden || !G.mk || Date.now() - G.loadedAt < 18e5) return; const o = G.mk.fetchedAt; try { await loadData(); compute(); if (G.mk.fetchedAt !== o && !/record|scan|order|new/.test(location.hash)) route(); await autoReport(); } catch { } });
+document.addEventListener('visibilitychange', async () => { if (document.hidden || !G.mk || Date.now() - G.loadedAt < 18e5) return; const o = G.mk.fetchedAt; try { await loadData(); compute(); if (G.mk.fetchedAt !== o && !EDITING.test(location.hash)) route(); await autoReport(); } catch { } });
 
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { });
