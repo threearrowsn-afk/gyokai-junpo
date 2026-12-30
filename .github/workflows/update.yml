@@ -1,0 +1,53 @@
+# 市場データを毎日6回取得し、アプリを公開し直す。手動実行（Run workflow）でいつでも更新できる。
+name: 市場データ更新と公開
+on:
+  schedule:
+    - cron: '23 2,5,8,11,20,23 * * *'   # 日本時間 5・8・11・14・17・20時の23分ごろ
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: windows-latest   # 動作確認した Windows PowerShell 5.1 と同じ環境で動かす
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: まとめて送ったファイルの展開
+        shell: powershell
+        run: |
+          if (Test-Path bundle.zip) {
+            Expand-Archive bundle.zip -DestinationPath . -Force
+            Remove-Item bundle.zip
+          }
+      - name: 取得と集計
+        shell: powershell
+        run: ./tools/update.ps1 -NoPlan   # 大水の予定数量は再配布の可否が未確認のため公開版に含めない
+      - name: 蓄積データを保存
+        shell: powershell
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m 'data: update'
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            git push
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          exit 0
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: app
+      - id: deployment
+        uses: actions/deploy-pages@v5
