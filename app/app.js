@@ -18,9 +18,11 @@ async function loadData() {
   mk.byKey = {}; mk.byId = {}; for (const i of mk.items) { mk.byKey[`${i.kind}:${i.name}/${i.type}`] = i; mk.byId[i.id] = i; }
   Object.assign(G, { mk, ph: ph.items, phAt: ph.checkedAt, plan, st, base: A.parseFish(txt), loadedAt: Date.now() });
 }
+// 図鑑の種類の決め方を変えたとき、登録済みの記録も合わせる
+const tidy = r => r.fish === 'マダラ' && r.form === '白子' ? (r.fish = '真鱈の白子', r.form = '', true) : r.fish === 'ニジマス' && /白鷺サーモン/.test((r.memo || '') + (r.src || '')) ? (r.fish = 'タイセイヨウサケ', true) : false;
 async function loadUser() {
   const s = await S.kv('settings', {}); G.set = { ...A.DEFAULTS, ...s, w: { ...A.DEFAULTS.w, ...s.w }, notify: { ...A.DEFAULTS.notify, ...s.notify } };
-  G.recs = (await S.all('records')).sort((a, b) => b.date.localeCompare(a.date)); for (const r of G.recs) if (r.ate !== true || (r.fish === 'マダラ' && r.form === '白子')) { r.ate = true; if (r.fish === 'マダラ' && r.form === '白子') { r.fish = '真鱈の白子'; r.form = ''; } await S.put('records', r); } /* 購入したものはすべて食べた扱い */ G.order = await S.kv('order', []); G.fav = await S.kv('fav', {}); G.custom = await S.kv('custom', []); G.learned = await S.kv('learned', {});
+  G.recs = (await S.all('records')).sort((a, b) => b.date.localeCompare(a.date)); for (const r of G.recs) if (tidy(r) || r.ate !== true) { r.ate = true; await S.put('records', r); } /* 購入したものはすべて食べた扱い */ G.order = await S.kv('order', []); G.fav = await S.kv('fav', {}); G.custom = await S.kv('custom', []); G.learned = await S.kv('learned', {});
 }
 function compute() {
   const d = G.today = jst();
@@ -274,12 +276,13 @@ function scan() {
   };
   const fill = txt => {
     if (txt.includes('添付した売渡伝票')) return toast('まだ指示文のままです。Claudeの返事をコピーしてください');
-    if (/^\s*\ufeff?購入日,/.test(txt)) return importCsv({ text: async () => txt.trim() }, '#/log'); // エクセルなどから作った一覧
+    const cl = txt.replace(/，/g, ',').split(/\r?\n/).map(x => x.trim()), cr = cl.filter(x => /^\d{4}-\d{1,2}-\d{1,2},/.test(x)); // エクセルなどから作った一覧。見出しが抜けても重さと金額を取り違えない
+    if (cr.length) return importCsv({ text: async () => [cl.find(x => /購入日,/.test(x))?.replace(/^.*?購入日,/, '購入日,') || '購入日,魚介類名,購入店舗,産地,天然養殖,重量g,数量,金額円,税抜,購入形態,感想', ...cr].join('\n') }, '#/log');
     const l = A.parseText(txt, G.fish, iso(jst()), G.learned); if (!l.length) return toast('品目を見つけられませんでした。Claudeの返事をコピーしてください');
     const old = rows.filter(used); if (!multi()) old.forEach(r => { r.date = $('#sd').value; });
     const key = r => [r.date, r.origin, r.name, r.kg, r.unit, r.price].join('|'), have = new Set(old.map(key));
     const add = l.map(r => ({ date: r.date, origin: r.origin, name: r.name || r.fish, kg: r.weight ? r.weight / 1000 : r.qty, unit: r.unit, price: r.price, farm: r.farm, doubt: /[?？]\s*$/.test(r.src) })).filter(r => !have.has(key(r)));
-    rows = [...old, ...add].sort((a, b) => a.date.localeCompare(b.date)); if (!multi()) $('#sd').value = l[0].date; show(); toast(add.length ? `${add.length}行を入力しました。伝票と見比べてください` : 'すでに入力済みです'); if (add.length) $('#sr').scrollIntoView({ block: 'center' });
+    dirty = true; rows = [...old, ...add].sort((a, b) => a.date.localeCompare(b.date)); if (!multi()) $('#sd').value = l[0].date; show(); toast(add.length ? `${add.length}行を入力しました。伝票と見比べてください` : 'すでに入力済みです'); if (add.length) $('#sr').scrollIntoView({ block: 'center' });
   };
   $('#sv').onclick = async () => { let x = ''; try { x = await navigator.clipboard.readText(); } catch { $('#st').closest('details').open = true; $('#st').focus(); return toast('下の欄を長押しして貼り付けてください'); } fill(x); };
   $('#sf').onchange = async ev => { for (const f of ev.target.files) try { const u = await S.shrink(f, 1600); addPhoto(u); } catch (x) { toast(x.message); } ev.target.value = ''; await S.setKv('slip', photos); };
@@ -333,10 +336,11 @@ const pick = acc => new Promise(ok => { const i = Object.assign(document.createE
 async function importCsv(f, to) {
   try {
     const { ok, bad } = S.fromCsv(await f.text()); if (!ok.length) return toast('登録できる行がありません');
-    for (const o of ok) { const x = A.findFish(G.fish, o.fish); if (x) o.fish = x.name; }
-    const ky = r => [r.fish, r.date, r.price || '', r.weight || ''].join('|'), have = new Set(G.recs.map(ky)), nw = ok.filter(o => !have.has(ky(o)) && have.add(ky(o)));
-    if (!nw.length) return toast('すべて登録済みです'); if (!confirm(`${nw.length}件（金額の合計 ${yen(nw.reduce((a, o) => a + (+o.price || 0), 0))}）を登録します。${ok.length - nw.length ? `重複${ok.length - nw.length}件は除外。` : ''}${bad.length ? `読み取れない行：${bad.slice(0, 8).join('、')}行目。` : ''}よろしいですか？`)) return;
-    for (const o of nw) await saveRec({ photos: [], ...o }); await loadUser(); compute(); if (to) location.hash = to; else route(); toast(`${nw.length}件を登録しました`);
+    for (const o of ok) { const x = A.findFish(G.fish, o.fish); if (x) o.fish = x.name; tidy(o); }
+    const broken = G.recs.filter(r => /^,.*,/.test(r.src || '')); // 一覧を伝票として読み違えて登録した記録。入れ替える
+    const ky = r => [r.fish, r.date, r.price || '', r.weight || ''].join('|'), have = new Set(G.recs.filter(r => !broken.includes(r)).map(ky)), nw = ok.filter(o => !have.has(ky(o)) && have.add(ky(o)));
+    if (!nw.length && !broken.length) return toast('すべて登録済みです'); if (!confirm(`${nw.length}件（金額の合計 ${yen(nw.reduce((a, o) => a + (+o.price || 0), 0))}）を登録します。${broken.length ? `前に間違った金額で入った${broken.length}件は消して入れ替えます。` : ''}${ok.length - nw.length ? `重複${ok.length - nw.length}件は除外。` : ''}${bad.length ? `読み取れない行：${bad.slice(0, 8).join('、')}行目。` : ''}よろしいですか？`)) return;
+    for (const r of broken) await S.del('records', r.id); for (const o of nw) await saveRec({ photos: [], ...o }); await loadUser(); compute(); if (to) location.hash = to; else route(); toast(`${nw.length}件を登録しました`);
   } catch (x) { toast(x.message); }
 }
 const reportOf = () => { const p = e => ({ n: e.f.name, v: e.it?.last.v ?? null, dev: e.cmp ? Math.round(e.cmp.dev) : null, s: e.score }), R = G.R; return { latest: G.mk.latest, A: R.A.map(p), B: R.B.map(x => ({ n: x.e.f.name + x.it.type, v: x.it.last.v, dev: Math.round(x.c.dev) })), C: R.C.map(p), D: R.D.map(x => ({ n: x.e.f.name, w: x.w.join('、') })), F: R.F.map(e => ({ n: e.f.name, left: e.se.left })), verdict: verdict() }; };
@@ -412,8 +416,9 @@ $('#fc').onclick = async () => {
 };
 $('#fx').onclick = () => $('#fd').close();
 // アプリの画面が更新されていたら読み直す。入力中の画面では消えないよう、離れるまで待つ。
+let dirty = false; addEventListener('input', () => { dirty = true; }, true); addEventListener('hashchange', () => { dirty = false; }); // 入力の途中では読み込み直さない
 const EDITING = /record|scan|order|new/, ver = () => fetch('app.js?live=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : null).catch(() => null);
-let mine = ver(), stale = false; const renew = () => { if (stale && !EDITING.test(location.hash) && !$('#fd').open) location.reload(); };
+let mine = ver(), stale = false; const renew = () => { if (stale && !(dirty && EDITING.test(location.hash)) && !$('#fd').open) location.reload(); };
 document.addEventListener('visibilitychange', async () => { if (document.hidden) return; const a = await mine, b = await ver(); if (!a) mine = Promise.resolve(b); else if (b && a !== b) { stale = true; renew(); } });
 addEventListener('hashchange', renew);
 // 開き直したとき、30分以上たっていれば読み直す
