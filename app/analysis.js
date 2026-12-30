@@ -208,16 +208,16 @@ export const hitRank = (f, q) => { const n = norm(q); return norm(f.name) === n 
 export function findFish(list, name) { const n = norm(name); return list.find(f => norm(f.name) === n) || list.find(f => f.alias.some(a => norm(a) === n)); }
 const PREF = '北海道 青森 岩手 宮城 秋田 山形 福島 茨城 栃木 群馬 埼玉 千葉 東京 神奈川 新潟 富山 石川 福井 山梨 長野 岐阜 静岡 愛知 三重 滋賀 京都 大阪 兵庫 奈良 和歌山 鳥取 島根 岡山 広島 山口 徳島 香川 愛媛 高知 福岡 佐賀 長崎 熊本 大分 宮崎 鹿児島 沖縄 ノルウェー ロシア 韓国 中国 台湾 カナダ アメリカ チリ'.split(' ');
 // 伝票の産地には港や島の名前も書かれる。登録時は「兵庫県（明石）」の形にそろえる
-const PORT = { 明石: '兵庫県', 淡路: '兵庫県', 香住: '兵庫県', 氷見: '富山県', 父島: '東京都', 小笠原: '東京都', 八丈島: '東京都', 泉州: '大阪府', 岸和田: '大阪府', 舞鶴: '京都府', 境港: '鳥取県', 下関: '山口県', 萩: '山口県', 対馬: '長崎県', 五島: '長崎県', 壱岐: '長崎県', 勝浦: '和歌山県', 串本: '和歌山県', 焼津: '静岡県', 下田: '静岡県', 函館: '北海道', 根室: '北海道', 大間: '青森県', 気仙沼: '宮城県' };
+const PORT = { 明石: '兵庫県', 淡路: '兵庫県', 香住: '兵庫県', 氷見: '富山県', 父島: '東京都', 小笠原: '東京都', 八丈島: '東京都', 泉州: '大阪府', 岸和田: '大阪府', 舞鶴: '京都府', 境港: '鳥取県', 下関: '山口県', 萩: '山口県', 対馬: '長崎県', 五島: '長崎県', 壱岐: '長崎県', 勝浦: '和歌山県', 串本: '和歌山県', 焼津: '静岡県', 下田: '静岡県', 函館: '北海道', 羅臼: '北海道', 根室: '北海道', 大間: '青森県', 気仙沼: '宮城県' };
 export const portOf = o => PORT[o] ? `${PORT[o]}（${o}）` : '';
 // 明細書の写真（文字認識後）や LINE の文字から登録候補を作る。必ず利用者の確認を経て登録する。
 // learned: 過去に利用者が直した「読み取った品名 → 魚介類名」の対応
 export const itemLabel = line => norm(line.normalize('NFKC').replace(/[\d.,¥\\円@×x*%|/:\-]+/gi, ' ').replace(/(kg|キロ|グラム|尾|匹|枚|個|本|パック)/gi, ' '));
 // 伝票の品名 → 魚介類名と部位（例：カンパチ腹 → カンパチ・腹、ホタテ柱 → ホタテガイ・貝柱）
 // 伝票では「ヤナギタコ」「ズワイカニ」のように濁点が付かないことがあるため、照合時だけ濁点の有無をそろえる
-const fold = s => norm(s).replace(/ダコ/g, 'タコ').replace(/ガニ/g, 'カニ').replace(/ガレイ/g, 'カレイ').replace(/ダイ/g, 'タイ').replace(/ガイ/g, 'カイ').replace(/ザメ/g, 'サメ').replace(/ガツオ/g, 'カツオ');
+const fold = s => norm(s).replace(/赤/g, 'アカ').replace(/白(?!子|身)/g, 'シロ').replace(/黒/g, 'クロ').replace(/青/g, 'アオ').replace(/鯛/g, 'タイ').replace(/石(?=[タダ]イ)/g, 'イシ').replace(/金目/g, 'キンメ').replace(/貝/g, 'カイ').replace(/甘(?=[タダ]イ)/g, 'アマ').replace(/ダコ/g, 'タコ').replace(/ガニ/g, 'カニ').replace(/ガレイ/g, 'カレイ').replace(/ダイ/g, 'タイ').replace(/ガイ/g, 'カイ').replace(/ザメ/g, 'サメ').replace(/ガツオ/g, 'カツオ');
 let NC = [null, null];
-const nameIndex = list => { if (NC[0] !== list) NC = [list, list.flatMap(f => [f.name, ...f.alias].map((a, i) => [fold(a), f.name, i ? 1 : 0])).filter(x => x[0].length >= 2).sort((a, b) => b[0].length - a[0].length || a[2] - b[2])]; return NC[1]; };
+const nameIndex = list => { if (NC[0] !== list) NC = [list, list.flatMap(f => [f.name, ...f.alias].map((a, i) => [fold(a), f.name, i ? 1 : 0])).filter(x => x[0].length >= 2 && !/^(アカ|シロ|クロ|アオ)$/.test(x[0])).sort((a, b) => b[0].length - a[0].length || a[2] - b[2])]; return NC[1]; };
 export function resolveName(s, list, learned = {}) {
   const n = norm(s); if (!n) return { fish: '', part: '' }; if (learned[n]) return { fish: learned[n], part: '' };
   const m = fold(s), h = nameIndex(list).find(x => m.includes(x[0])), rest = h ? m.replace(h[0], '') : n, p = rest.match(/(腹|背|半身|片身|柵|カマ|頭|柱|切身|白子)/);
