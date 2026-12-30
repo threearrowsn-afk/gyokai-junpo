@@ -20,7 +20,7 @@ async function loadData() {
 }
 async function loadUser() {
   const s = await S.kv('settings', {}); G.set = { ...A.DEFAULTS, ...s, w: { ...A.DEFAULTS.w, ...s.w }, notify: { ...A.DEFAULTS.notify, ...s.notify } };
-  G.recs = (await S.all('records')).sort((a, b) => b.date.localeCompare(a.date)); for (const r of G.recs) if (r.ate !== true) { r.ate = true; await S.put('records', r); } /* 購入したものはすべて食べた扱い */ G.order = await S.kv('order', []); G.fav = await S.kv('fav', {}); G.custom = await S.kv('custom', []); G.learned = await S.kv('learned', {});
+  G.recs = (await S.all('records')).sort((a, b) => b.date.localeCompare(a.date)); for (const r of G.recs) if (r.ate !== true || (r.fish === 'マダラ' && r.form === '白子')) { r.ate = true; if (r.fish === 'マダラ' && r.form === '白子') { r.fish = '真鱈の白子'; r.form = ''; } await S.put('records', r); } /* 購入したものはすべて食べた扱い */ G.order = await S.kv('order', []); G.fav = await S.kv('fav', {}); G.custom = await S.kv('custom', []); G.learned = await S.kv('learned', {});
 }
 function compute() {
   const d = G.today = jst();
@@ -274,6 +274,7 @@ function scan() {
   };
   const fill = txt => {
     if (txt.includes('添付した売渡伝票')) return toast('まだ指示文のままです。Claudeの返事をコピーしてください');
+    if (/^\s*\ufeff?購入日,/.test(txt)) return importCsv({ text: async () => txt.trim() }, '#/log'); // エクセルなどから作った一覧
     const l = A.parseText(txt, G.fish, iso(jst()), G.learned); if (!l.length) return toast('品目を見つけられませんでした。Claudeの返事をコピーしてください');
     const old = rows.filter(used); if (!multi()) old.forEach(r => { r.date = $('#sd').value; });
     const key = r => [r.date, r.origin, r.name, r.kg, r.unit, r.price].join('|'), have = new Set(old.map(key));
@@ -329,13 +330,13 @@ async function settings() {
 }
 const file = (name, data, type) => { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type })), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); };
 const pick = acc => new Promise(ok => { const i = Object.assign(document.createElement('input'), { type: 'file', accept: acc }); i.onchange = () => ok(i.files[0]); i.click(); });
-async function importCsv(f) {
+async function importCsv(f, to) {
   try {
     const { ok, bad } = S.fromCsv(await f.text()); if (!ok.length) return toast('登録できる行がありません');
     for (const o of ok) { const x = A.findFish(G.fish, o.fish); if (x) o.fish = x.name; }
     const ky = r => [r.fish, r.date, r.price || '', r.weight || ''].join('|'), have = new Set(G.recs.map(ky)), nw = ok.filter(o => !have.has(ky(o)) && have.add(ky(o)));
-    if (!confirm(`${nw.length}件を登録します。${ok.length - nw.length ? `重複${ok.length - nw.length}件は除外。` : ''}${bad.length ? `読み取れない行：${bad.slice(0, 8).join('、')}行目。` : ''}よろしいですか？`)) return;
-    for (const o of nw) await saveRec({ photos: [], ...o }); await loadUser(); compute(); route(); toast(`${nw.length}件を登録しました`);
+    if (!nw.length) return toast('すべて登録済みです'); if (!confirm(`${nw.length}件（金額の合計 ${yen(nw.reduce((a, o) => a + (+o.price || 0), 0))}）を登録します。${ok.length - nw.length ? `重複${ok.length - nw.length}件は除外。` : ''}${bad.length ? `読み取れない行：${bad.slice(0, 8).join('、')}行目。` : ''}よろしいですか？`)) return;
+    for (const o of nw) await saveRec({ photos: [], ...o }); await loadUser(); compute(); if (to) location.hash = to; else route(); toast(`${nw.length}件を登録しました`);
   } catch (x) { toast(x.message); }
 }
 const reportOf = () => { const p = e => ({ n: e.f.name, v: e.it?.last.v ?? null, dev: e.cmp ? Math.round(e.cmp.dev) : null, s: e.score }), R = G.R; return { latest: G.mk.latest, A: R.A.map(p), B: R.B.map(x => ({ n: x.e.f.name + x.it.type, v: x.it.last.v, dev: Math.round(x.c.dev) })), C: R.C.map(p), D: R.D.map(x => ({ n: x.e.f.name, w: x.w.join('、') })), F: R.F.map(e => ({ n: e.f.name, left: e.se.left })), verdict: verdict() }; };
